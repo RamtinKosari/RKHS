@@ -15,6 +15,8 @@ streaming, and a Netflix-style personal cinema.
 - **Music** — stream your music library from `uploads/Musics/` to any device
 - **Cinema** — self-hosted movie / series streaming + personal metadata
   (see [Personal Cinema](#personal-cinema))
+- **Bookshelf** — your books & PDFs with nested shelves, an in-browser PDF
+  reader, and reading metadata (see [Personal Bookshelf](#personal-bookshelf))
 
 ## Quick Start
 
@@ -61,9 +63,10 @@ https://github.com/user-attachments/assets/62401ad1-0de1-4a1b-9dd7-237d0a436469
 ├── Backend/            # Python Flask API + local filesystem storage
 │   ├── app.py          # Core API: files, uploads, folders, passwords
 │   ├── cinema.py       # Personal Cinema module (scanner + streaming)
+│   ├── bookshelf.py    # Personal Bookshelf module (library + reader API)
 │   └── uploads/        # Your actual media & documents live here
 └── Frontend/           # Next.js web interface
-    └── components/     # Per-tab UI (file-manager, music player, cinema)
+    └── components/     # Per-tab UI (file-manager, music, cinema, bookshelf)
 ```
 
 ## Features
@@ -92,6 +95,12 @@ https://github.com/user-attachments/assets/62401ad1-0de1-4a1b-9dd7-237d0a436469
 
 - **Personal Cinema** — a Netflix-style tab that scans your video library,
   tracks watch progress, and supports a rich personal metadata layer
+  (see below)
+
+### Bookshelf tab
+
+- **Personal Bookshelf** — your PDF / EPUB library with nested shelves,
+  a built-in PDF reader, ratings, notes, and reading progress
   (see below)
 
 ## Personal Cinema
@@ -293,6 +302,140 @@ available.
 | POST   | `/convert/<id>?file=…&force=1`    | Kick off a persistent MKV→MP4 conversion     |
 | DELETE | `/convert/<id>?file=…`            | Remove the converted sibling MP4              |
 | DELETE | `/convert/<id>?file=…&cancel=1`   | Cancel an in-flight job + remove partial out  |
+
+## Personal Bookshelf
+
+The Bookshelf tab turns `uploads/Documents/Bookshelf/` into a self-hosted
+book library with a built-in PDF reader. Drop PDF or EPUB files in and the
+scanner picks them up on the next page load — no database required; covers,
+ratings, notes and reading progress live next to your books.
+
+Shelves are **nested folders**: every subfolder of the root is a shelf, and
+subfolders inside it become sub-shelves you can click through like a file
+explorer (with breadcrumbs). You can also create shelves directly from the
+UI with the **New shelf** button, upload PDFs with **Add PDF**, and rename /
+reorganize everything later without losing your data.
+
+### Folder layout
+
+```
+uploads/Documents/Bookshelf/
+├── Educational/
+│   ├── Machine Learning/
+│   │   ├── Deep Learning (2016).pdf
+│   │   └── Pattern Recognition.pdf
+│   └── Deep Learning in Astrophysics.pdf
+├── Novels/
+│   └── Sci-Fi/
+│       └── Dune.pdf
+└── Loose book at the root.pdf        # root acts as one big shelf
+```
+
+- Each `.pdf` / `.epub` file is one book. A folder containing exactly one
+  book is treated as that book's own folder — its sidecar files belong to it.
+- The title parser understands `Deep Learning (2016).pdf` style names
+  (year detected wherever it appears).
+- EPUBs are listed, taggable and downloadable, but only PDFs have an
+  in-browser reader for now.
+
+### Per-book files & uploads
+
+| File             | Purpose                                                |
+|------------------|--------------------------------------------------------|
+| `cover.jpg`      | Cover image (also `poster.*`, `folder.*`, `front.*`)   |
+| `author.txt`     | Author name                                            |
+| `description.txt`| Description shown in the detail modal (`overview.txt` also works) |
+
+You can also manage all of this from the UI: open any book to rate it,
+write reviews and notes, add tags, track reading status, and upload or
+replace its cover (JPEG / PNG / WebP) right from the detail modal.
+
+### The PDF reader
+
+Clicking **Read** opens a full-screen continuous-scroll reader:
+
+- All pages laid out vertically — scroll naturally between pages; pages
+  near the viewport render while distant ones stay as lightweight
+  placeholders, so even 500+ page books stay smooth
+- **Page seeker**: type a page number, use prev/next buttons, or the
+  progress rail; keyboard `←/→` turn pages, `Home/End` jump around,
+  `↑/↓/Space/PageUp/PageDown` scroll natively
+- Zoom controls with fit-width mode (`+/-` keys work too)
+- Your current page is saved automatically and offered as **Continue
+  p.N** the next time you open the book; finishing the last page marks
+  the book as finished
+
+### Shelf management
+
+Every shelf has a settings dialog (gear icon on its card, or next to the
+breadcrumb) where you can:
+
+- **Rename** the shelf — renames the folder on disk *and* migrates every
+  book's rating / notes / progress plus nested shelves' settings
+- Upload a **photo** banner shown on the shelf card
+- Add **tags** (shown as badges on the card), a **to-do list**, and freeform **notes**
+- **Delete** the shelf — only empty ones, so you can't nuke books by accident
+
+Books themselves get a hover ⋮ menu with:
+
+- **Copy to shelf…** / **Move to shelf…** (collision-safe filenames)
+- **Move out** — moves the file up to the parent shelf (or the root)
+- **Delete from disk** — with confirmation
+
+Moving a book keeps its rating, notes and reading progress; copies start fresh.
+You can also drag files into shelf folders over SFTP/SMB as always — the
+scanner just re-reads the filesystem.
+
+### What you can do in the UI
+
+- Folder-browser **Library** with nested shelf cards, breadcrumbs, global
+  search across every shelf, format filters (PDF / EPUB), and sorting
+  (recently read / added, title, author, rating, page count)
+- Sections with counters: **Library, Continue, To read, Reading, Finished,
+  Favorites** + a **Stats** panel (totals, average rating, books per shelf)
+- Grid / list / shelves view modes; grid cards match the shelf-card width
+- Per-book: 0–10 star **rating**, **review**, **notes**, **tags**,
+  favorite, cover upload, download, and reading-progress bar
+- **Export** your ratings / notes / progress as JSON, CSV, or Markdown
+- **Offline-friendly**: library, per-book state and shelf settings are
+  cached in `localStorage` so the UI keeps working when the server is
+  unreachable
+
+### Where state lives
+
+- Per-book state: `Backend/uploads/.bookshelf_state.json`
+  (rating, review, notes, tags, status, current page…) — synced across devices
+- Per-shelf settings: `Backend/uploads/.bookshelf_shelves.json`
+  (tags, notes, todos, photo flag)
+- Shelf photos: `Backend/uploads/.bookshelf-art/` (dot-folder, never scanned)
+
+### API endpoints (under `/api/bookshelf/`)
+
+| Method | Path                        | Purpose                                        |
+|--------|-----------------------------|------------------------------------------------|
+| GET    | `/library`                  | All books + categories + every shelf folder    |
+| GET    | `/file/<id>?file=…`         | Serve the book bytes (`&download=1` attaches)  |
+| GET    | `/cover/<id>?name=…`        | Serve a book cover                             |
+| POST   | `/cover/<id>`               | Upload a book cover                            |
+| DELETE | `/cover/<id>`               | Remove the book cover                          |
+| GET    | `/state`                    | All per-book user state                        |
+| GET    | `/state/<id>`               | Single book state                              |
+| POST   | `/state/<id>`               | Upsert state fields                            |
+| DELETE | `/state/<id>`               | Clear state for a book                         |
+| POST   | `/upload`                   | Upload PDF/EPUB file(s) into a shelf           |
+| POST   | `/folders`                  | Create a nested shelf folder                   |
+| DELETE | `/folders?path=…`           | Delete an empty shelf                          |
+| POST   | `/shelf-rename`             | Rename a shelf (+ id/state migration)          |
+| GET    | `/shelves-meta`             | All shelf metadata                             |
+| POST   | `/shelf-meta`               | Update tags / notes / todos for a shelf        |
+| GET    | `/shelf-photo?path=…`       | Serve the shelf photo                          |
+| POST   | `/shelf-photo`              | Upload a shelf photo                           |
+| DELETE | `/shelf-photo?path=…`       | Remove the shelf photo                         |
+| POST   | `/books/move`               | Move a book into another shelf                 |
+| POST   | `/books/copy`               | Copy a book into another shelf                 |
+| DELETE | `/books/<id>`               | Delete a book from disk                        |
+| GET    | `/export?format=json\|csv\|md` | Download metadata export                    |
+| GET    | `/health`                   | Root existence + pypdf availability            |
 
 ## Notes
 
