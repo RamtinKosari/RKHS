@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { HardDrive, Music, LayoutDashboard, Film } from "lucide-react"
+import { HardDrive, Music, LayoutDashboard, Film, BookOpen } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
@@ -9,8 +9,9 @@ import { ErrorBoundary } from "@/components/ErrorBoundary"
 import FileManagerContent from "./FileManagerContent"
 import MusicPlayerContent from "./MusicPlayerContent"
 import CinemaContent from "./CinemaContent"
+import BookshelfContent from "./BookshelfContent"
 
-type AppTab = "storage" | "music" | "cinema" | "dashboard"
+type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "dashboard"
 
 export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
@@ -44,6 +45,10 @@ export default function AppShell() {
                 <Film className="w-4 h-4" />
                 <span className="hidden sm:inline">Cinema</span>
               </TabsTrigger>
+              <TabsTrigger value="bookshelf" className="gap-2 px-3 text-xs">
+                <BookOpen className="w-4 h-4" />
+                <span className="hidden sm:inline">Bookshelf</span>
+              </TabsTrigger>
               <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
@@ -53,6 +58,7 @@ export default function AppShell() {
             <TabsContent value="storage" className="mt-0 hidden" />
             <TabsContent value="music" className="mt-0 hidden" />
             <TabsContent value="cinema" className="mt-0 hidden" />
+            <TabsContent value="bookshelf" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
         </div>
@@ -94,6 +100,18 @@ export default function AppShell() {
             }
           >
             <CinemaContent />
+          </ErrorBoundary>
+        )}
+        {activeTab === "bookshelf" && (
+          <ErrorBoundary
+            fallback={
+              <div className="max-w-7xl mx-auto flex flex-col items-center justify-center h-[60vh] text-zinc-500 text-sm gap-2">
+                <div>The Bookshelf tab failed to load.</div>
+                <div className="text-xs text-zinc-400">Try reloading, or open this page in a modern browser.</div>
+              </div>
+            }
+          >
+            <BookshelfContent />
           </ErrorBoundary>
         )}
         {activeTab === "dashboard" && (

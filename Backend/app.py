@@ -7,6 +7,7 @@ from flask_cors import CORS
 from werkzeug.utils import secure_filename
 
 from cinema import make_blueprint as make_cinema_blueprint
+from bookshelf import make_blueprint as make_bookshelf_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -25,6 +26,14 @@ PASSWORDS_FILE = os.path.join(UPLOAD_FOLDER, ".folder_passwords.json")
 CINEMA_ROOTS = ("Videos/Cinema",)
 app.register_blueprint(
     make_cinema_blueprint(lambda: UPLOAD_FOLDER, lambda: CINEMA_ROOTS)
+)
+
+# Roots the Bookshelf tab scans (relative to UPLOAD_FOLDER).
+# Categories such as Educational, Novels, Reference... are subfolders of
+# that root.
+BOOKSHELF_ROOTS = ("Documents/Bookshelf",)
+app.register_blueprint(
+    make_bookshelf_blueprint(lambda: UPLOAD_FOLDER, lambda: BOOKSHELF_ROOTS)
 )
 
 
