@@ -28,6 +28,13 @@ import shutil
 import logging
 import mimetypes
 import threading
+import uuid
+import math
+
+if __package__:
+    from .bookshelf_translation import translation_languages, translate_selection
+else:
+    from bookshelf_translation import translation_languages, translate_selection
 
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 from werkzeug.utils import secure_filename
@@ -38,6 +45,7 @@ _IMAGE_EXTS = {"jpg", "jpeg", "png", "webp"}
 _COVER_MAX_BYTES = 20 * 1024 * 1024  # 20 MB safety cap on cover uploads
 _ALLOWED_STATUS = {"none", "plan", "reading", "completed", "dropped"}
 _STATE_SAVE_LOCK = threading.Lock()
+_STATE_TRANSACTION_LOCK = threading.RLock()
 
 try:  # Optional dependency — page counts are best-effort.
     from pypdf import PdfReader as _PdfReader  # type: ignore
@@ -162,27 +170,30 @@ class StateStore:
         return dict(self._load())
 
     def upsert(self, book_id: str, patch: dict) -> dict:
-        data = self._load()
-        existing = data.get(book_id, {})
-        merged = {**existing, **patch}
-        merged["updatedAt"] = int(time.time())
-        merged.setdefault("createdAt", merged["updatedAt"])
-        data[book_id] = merged
-        self._save()
-        return merged
+        with _STATE_TRANSACTION_LOCK:
+            data = self._load()
+            existing = data.get(book_id, {})
+            merged = {**existing, **patch}
+            merged["updatedAt"] = int(time.time())
+            merged.setdefault("createdAt", merged["updatedAt"])
+            data[book_id] = merged
+            self._save()
+            return merged
 
     def delete(self, book_id: str) -> bool:
-        data = self._load()
-        if book_id in data:
-            del data[book_id]
-            self._save()
-            return True
-        return False
+        with _STATE_TRANSACTION_LOCK:
+            data = self._load()
+            if book_id in data:
+                del data[book_id]
+                self._save()
+                return True
+            return False
 
     def replace_all(self, data: dict) -> None:
         """Overwrite the whole store atomically (used for key migrations)."""
-        self._cache = dict(data)
-        self._save()
+        with _STATE_TRANSACTION_LOCK:
+            self._cache = dict(data)
+            self._save()
 
 
 # ------------------------------------------------------------------ #
@@ -477,6 +488,8 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         state = _state_store().all()
         for b in items:
             st = dict(state.get(b["id"], {}))
+            st.pop("annotations", None)
+            st.pop("research", None)
             if not b.get("pageCount"):
                 b["pageCount"] = st.get("pageCount")
             b["state"] = st
@@ -493,6 +506,106 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
     def get_state():
         return jsonify({"state": _state_store().all()})
 
+    @bp.get("/research/<book_id>")
+    def get_research(book_id):
+        if not _get_book(book_id):
+            return jsonify({"error": "Book not found"}), 404
+        state = _state_store().get(book_id)
+        return jsonify({"annotations": state.get("annotations", []), "research": state.get("research", {})})
+
+    @bp.put("/research/<book_id>")
+    def save_research(book_id):
+        if not _get_book(book_id):
+            return jsonify({"error": "Book not found"}), 404
+        data = request.get_json(silent=True) or {}
+        fields = ("citation", "summary", "findings", "limitations", "questions")
+        if not isinstance(data, dict) or any(not isinstance(data.get(k, ""), str) for k in fields):
+            return jsonify({"error": "Research fields must be text"}), 400
+        if any(len(data.get(k, "")) > 12000 for k in fields):
+            return jsonify({"error": "Research fields are limited to 12000 characters"}), 400
+        research = {k: data.get(k, "") for k in fields}
+        _state_store().upsert(book_id, {"research": research})
+        return jsonify({"research": research})
+
+    @bp.post("/research/<book_id>/annotations")
+    def add_annotation(book_id):
+        if not _get_book(book_id):
+            return jsonify({"error": "Book not found"}), 404
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid annotation"}), 400
+        page = data.get("page")
+        quote, comment = data.get("quote", ""), data.get("comment", "")
+        color, rects = data.get("color", "yellow"), data.get("rects", [])
+        if (type(page) is not int or not 1 <= page <= 1000000
+                or not isinstance(quote, str) or len(quote) > 4000
+                or not isinstance(comment, str) or len(comment) > 12000
+                or color not in ("yellow", "green", "blue", "pink")
+                or not isinstance(rects, list) or len(rects) > 300
+                or not (quote.strip() and rects or comment.strip())):
+            return jsonify({"error": "Invalid annotation"}), 400
+        for rect in rects:
+            if not isinstance(rect, dict):
+                return jsonify({"error": "Invalid highlight position"}), 400
+            values = [rect.get(k) for k in ("x", "y", "width", "height")]
+            if (any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
+                    or any(v < 0 or v > 1 for v in values)
+                    or values[0] + values[2] > 1.001 or values[1] + values[3] > 1.001
+                    or values[2] == 0 or values[3] == 0):
+                return jsonify({"error": "Invalid highlight position"}), 400
+        annotation = {"id": uuid.uuid4().hex, "page": page, "quote": quote, "comment": comment,
+                      "color": color, "rects": rects, "createdAt": int(time.time())}
+        with _STATE_TRANSACTION_LOCK:
+            store = _state_store()
+            annotations = list(store.get(book_id).get("annotations", []))
+            if len(annotations) >= 500:
+                return jsonify({"error": "Annotation limit reached"}), 400
+            annotations.append(annotation)
+            store.upsert(book_id, {"annotations": annotations})
+        return jsonify({"annotation": annotation}), 201
+
+    @bp.patch("/research/<book_id>/annotations/<annotation_id>")
+    @bp.delete("/research/<book_id>/annotations/<annotation_id>")
+    def change_annotation(book_id, annotation_id):
+        if not _get_book(book_id):
+            return jsonify({"error": "Book not found"}), 404
+        data = request.get_json(silent=True) or {}
+        if request.method == "PATCH" and (
+            not isinstance(data, dict) or not isinstance(data.get("comment", ""), str)
+            or len(data.get("comment", "")) > 12000
+            or data.get("color", "yellow") not in ("yellow", "green", "blue", "pink")
+        ):
+            return jsonify({"error": "Invalid annotation"}), 400
+        with _STATE_TRANSACTION_LOCK:
+            store = _state_store()
+            annotations = list(store.get(book_id).get("annotations", []))
+            index = next((i for i, a in enumerate(annotations) if a.get("id") == annotation_id), None)
+            if index is None:
+                return jsonify({"error": "Annotation not found"}), 404
+            if request.method == "DELETE":
+                annotations.pop(index)
+            else:
+                annotations[index] = {**annotations[index], **{k: data[k] for k in ("comment", "color") if k in data}}
+            store.upsert(book_id, {"annotations": annotations})
+        return jsonify({"annotations": annotations})
+
+    @bp.get("/translate/languages")
+    def translate_languages():
+        return jsonify(translation_languages())
+
+    @bp.post("/translate")
+    def translate_text():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid request"}), 400
+        try:
+            result = translate_selection(data.get("text"), data.get("source"), data.get("target"))
+            return jsonify({"text": result})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
+
     @bp.get("/state/<book_id>")
     def get_one_state(book_id):
         return jsonify({"state": _state_store().get(book_id)})
@@ -500,6 +613,8 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
     @bp.post("/state/<book_id>")
     def upsert_state(book_id):
         data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict) or any(k in data for k in ("annotations", "research")):
+            return jsonify({"error": "Use the research endpoints for annotations and reviews"}), 400
         if "status" in data and data["status"] not in _ALLOWED_STATUS:
             return jsonify({"error": f"status must be one of {sorted(_ALLOWED_STATUS)}"}), 400
         if "rating" in data and data["rating"] is not None:

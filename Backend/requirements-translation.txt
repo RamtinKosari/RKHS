@@ -1,0 +1,6 @@
+# Lightweight inference dependencies. Install argostranslate separately with
+# --no-deps as described in BOOKSHELF_RESEARCH.md to avoid its optional NLP stack.
+ctranslate2>=4,<5
+sentencepiece>=0.2,<0.3
+packaging
+sacremoses>=0.0.53,<0.2

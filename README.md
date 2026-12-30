@@ -342,6 +342,9 @@ book library with a built-in PDF reader. Drop PDF or EPUB files in and the
 scanner picks them up on the next page load — no database required; covers,
 ratings, notes and reading progress live next to your books.
 
+See the [PDF research and offline translation guide](BOOKSHELF_RESEARCH.md)
+for highlights, article reviews, model setup and performance.
+
 Shelves are **nested folders**: every subfolder of the root is a shelf, and
 subfolders inside it become sub-shelves you can click through like a file
 explorer (with breadcrumbs). You can also create shelves directly from the
