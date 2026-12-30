@@ -5,6 +5,11 @@ and recent views also work for these tools. **Text toolkit** in Text & Documents
 includes word and character counts, case conversion, duplicate removal and a
 comparison view.
 
+Use **Categorized** for grouped encoder, transform, cipher and formatter
+workspaces. Select a tool inside each workspace to keep working with the same
+input. **Show all tools** displays individual tool cards. The layout preference
+is saved in the browser. Favorites and recent views always show individual tools.
+
 ## Tools
 
 - ASCII, binary, hexadecimal, octal, Base32, Base64, URL, HTML entities,

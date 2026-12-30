@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { ArrowDownUp, Clipboard, Download, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { DEVELOPER_TOOLS, encodeText, transformText, type DeveloperId } from "@/lib/developer-tools"
+import { DEVELOPER_TOOLS, DEVELOPER_WORKSPACES, encodeText, transformText, type DeveloperId, type WorkspaceKind } from "@/lib/developer-tools"
 import { convertTimestamp, decodeJwt, formatJson, formatXml, formatYaml, makeUuid } from "@/lib/developer-formats"
 import { apiUrl } from "@/lib/api"
 import { checkResponse, downloadText } from "@/lib/utilities-documents"
@@ -38,12 +38,18 @@ function ErrorText({ error }: { error: string }) {
   return error ? <p role="alert" className="text-sm text-red-500">{error}</p> : null
 }
 
-function ConversionTool({ id }: { id: DeveloperId }) {
-  const tool = DEVELOPER_TOOLS.find((t) => t.id === id)!
+function useWorkspace() {
   const [text, setText] = useState("")
-  const [result, setResult] = useState<string | null>(null)
   const [decode, setDecode] = useState(false)
   const [shift, setShift] = useState("3")
+  return { text, setText, decode, setDecode, shift, setShift }
+}
+type Workspace = ReturnType<typeof useWorkspace>
+
+function ConversionTool({ id, workspace }: { id: DeveloperId; workspace: Workspace }) {
+  const tool = DEVELOPER_TOOLS.find((t) => t.id === id)!
+  const { text, setText, decode, setDecode, shift, setShift } = workspace
+  const [result, setResult] = useState<string | null>(null)
   const [error, setError] = useState("")
   const reversible = tool.kind === "encoding" || tool.kind === "cipher"
   const adjustable = id === "caesar" || id === "rotn"
@@ -79,8 +85,8 @@ function ConversionTool({ id }: { id: DeveloperId }) {
   </div>
 }
 
-function Formatter({ id }: { id: "json" | "yaml" | "xml" }) {
-  const [text, setText] = useState("")
+function Formatter({ id, workspace }: { id: "json" | "yaml" | "xml"; workspace: Workspace }) {
+  const { text, setText } = workspace
   const [result, setResult] = useState<string | null>(null)
   const [notice, setNotice] = useState("")
   const [error, setError] = useState("")
@@ -287,8 +293,28 @@ function HttpTool() {
   </div>
 }
 
-export default function DeveloperTool({ id }: { id: DeveloperId }) {
-  if (id === "json" || id === "yaml" || id === "xml") return <Formatter id={id} />
+export function DeveloperCollection({ kind, selected, onSelect }: {
+  kind: WorkspaceKind; selected: DeveloperId; onSelect: (id: DeveloperId) => void
+}) {
+  const workspace = useWorkspace()
+  const tools = DEVELOPER_TOOLS.filter((tool) => tool.kind === kind)
+  return <div className="space-y-4">
+    <label className="block space-y-1 text-sm font-medium">
+      {kind === "format" ? "Format" : "Tool"}
+      <select value={selected} onChange={(e) => onSelect(e.target.value as DeveloperId)}
+        className="block w-full max-w-sm rounded-md border bg-background p-2 text-sm">
+        {tools.map((tool) => <option key={tool.id} value={tool.id}>{tool.name}</option>)}
+      </select>
+    </label>
+    <p className="text-sm text-zinc-500">{tools.find((tool) => tool.id === selected)?.description ?? DEVELOPER_WORKSPACES[kind].description}</p>
+    <DeveloperTool key={selected} id={selected} workspace={workspace} />
+  </div>
+}
+
+export default function DeveloperTool({ id, workspace: shared }: { id: DeveloperId; workspace?: Workspace }) {
+  const local = useWorkspace()
+  const workspace = shared ?? local
+  if (id === "json" || id === "yaml" || id === "xml") return <Formatter id={id} workspace={workspace} />
   if (id === "jwt") return <JwtTool />
   if (id === "timestamp") return <TimestampTool />
   if (id === "diff") return <DiffViewer />
@@ -296,5 +322,5 @@ export default function DeveloperTool({ id }: { id: DeveloperId }) {
   if (id === "hash") return <HashTool />
   if (id === "uuid") return <UuidTool />
   if (id === "http") return <HttpTool />
-  return <ConversionTool id={id} />
+  return <ConversionTool id={id} workspace={workspace} />
 }

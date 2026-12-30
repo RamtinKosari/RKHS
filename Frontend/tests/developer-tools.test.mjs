@@ -1,7 +1,16 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { encodeText, transformText } from "../lib/developer-tools.ts"
+import { DEVELOPER_TOOLS, DEVELOPER_WORKSPACES, encodeText, isWorkspaceKind, transformText } from "../lib/developer-tools.ts"
 import { convertTimestamp, decodeJwt, formatJson, formatYaml, makeUuid } from "../lib/developer-formats.ts"
+
+test("categorized workspaces contain the expected tool types", () => {
+  for (const kind of Object.keys(DEVELOPER_WORKSPACES)) {
+    assert.equal(isWorkspaceKind(kind), true)
+    assert.ok(DEVELOPER_TOOLS.some((tool) => tool.kind === kind))
+  }
+  assert.equal(isWorkspaceKind("inspect"), false)
+  assert.equal(isWorkspaceKind(undefined), false)
+})
 
 test("encodings round trip UTF-8 and ASCII", () => {
   for (const id of ["binary", "hex", "octal", "base32", "base64", "url", "unicode"]) {

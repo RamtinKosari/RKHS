@@ -8,8 +8,8 @@ import { cn } from "@/lib/utils"
 import { DOCUMENT_API, type DocumentCapabilities } from "@/lib/utilities-documents"
 import { PdfTool, OcrTool } from "./utilities/DocumentTools"
 import { MarkdownTool, TextTool, ConverterTool, TranslatorTool } from "./utilities/TextTools"
-import DeveloperTool from "./utilities/DeveloperTool"
-import { DEVELOPER_TOOLS, type DeveloperId, type DeveloperKind } from "@/lib/developer-tools"
+import DeveloperTool, { DeveloperCollection } from "./utilities/DeveloperTool"
+import { DEVELOPER_TOOLS, DEVELOPER_WORKSPACES, isWorkspaceKind, type DeveloperId, type DeveloperKind } from "@/lib/developer-tools"
 
 type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | `dev-${DeveloperId}`
 type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer"; kind?: DeveloperKind }
@@ -40,6 +40,7 @@ export default function UtilitiesContent() {
   const [active, setActive] = useState<ToolId | null>(null)
   const [query, setQuery] = useState("")
   const [view, setView] = useState<"all" | "favorites" | "recent">("all")
+  const [display, setDisplay] = useState<"grouped" | "individual">("grouped")
   const [favorites, setFavorites] = useState<ToolId[]>([])
   const [recent, setRecent] = useState<ToolId[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -51,6 +52,7 @@ export default function UtilitiesContent() {
         const saved = JSON.parse(localStorage.getItem(PREFS) ?? "{}")
         const valid = (values: unknown): ToolId[] => Array.isArray(values) ? values.filter((id) => TOOLS.some((t) => t.id === id)) : []
         setFavorites(valid(saved.favorites)); setRecent(valid(saved.recent))
+        if (saved.display === "individual" || saved.display === "grouped") setDisplay(saved.display)
       } catch { /* use defaults */ }
       setLoaded(true)
     })
@@ -60,8 +62,8 @@ export default function UtilitiesContent() {
     }).then(setCapabilities).catch(() => setConnectionError("Document server is unavailable. Check the backend connection."))
   }, [])
   useEffect(() => {
-    if (loaded) try { localStorage.setItem(PREFS, JSON.stringify({ favorites, recent })) } catch { /* storage unavailable */ }
-  }, [favorites, recent, loaded])
+    if (loaded) try { localStorage.setItem(PREFS, JSON.stringify({ favorites, recent, display })) } catch { /* storage unavailable */ }
+  }, [favorites, recent, display, loaded])
   function openTool(id: ToolId) {
     setActive(id)
     setRecent((prev) => [id, ...prev.filter((item) => item !== id)].slice(0, 12))
@@ -73,10 +75,13 @@ export default function UtilitiesContent() {
     const order = view === "recent" ? recent : view === "favorites" ? favorites : TOOLS.map((t) => t.id)
     return order.flatMap((id) => {
       const tool = TOOLS.find((t) => t.id === id)
-      return tool && `${tool.name} ${tool.description}`.toLowerCase().includes(query.trim().toLowerCase()) ? [tool] : []
+      const workspace = isWorkspaceKind(tool?.kind) ? DEVELOPER_WORKSPACES[tool.kind] : null
+      return tool && `${tool.name} ${tool.description} ${workspace?.name ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()) ? [tool] : []
     })
   }, [view, recent, favorites, query])
   const tool = TOOLS.find((t) => t.id === active)
+  const workspaceKind = isWorkspaceKind(tool?.kind) ? tool.kind : null
+  const grouped = display === "grouped" && view === "all"
 
   return <div className="mx-auto max-w-6xl space-y-6">
     {tool ? <>
@@ -86,8 +91,9 @@ export default function UtilitiesContent() {
       </div>
       <div className="flex items-center gap-3">
         <div className={cn("rounded-xl p-3", tool.color)}><tool.icon className="size-6" /></div>
-        <div><h1 className="text-2xl font-semibold tracking-tight">{tool.name}</h1><p className="text-sm text-zinc-500">{tool.description}</p></div>
-        <Button variant="ghost" size="icon" className="ml-auto" aria-label="Toggle favorite" aria-pressed={favorites.includes(tool.id)}
+        <div><h1 className="text-2xl font-semibold tracking-tight">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].name : tool.name}</h1>
+          <p className="text-sm text-zinc-500">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].description : tool.description}</p></div>
+        <Button variant="ghost" size="icon" className="ml-auto" aria-label={`Toggle favorite for ${tool.name}`} title={`Favorite ${tool.name}`} aria-pressed={favorites.includes(tool.id)}
           onClick={() => toggleFavorite(tool.id)}><Star className={cn(favorites.includes(tool.id) && "fill-amber-400 text-amber-400")} /></Button>
       </div>
       {connectionError && ["pdf", "ocr", "convert", "translate"].includes(tool.id) && <p role="alert" className="text-sm text-red-500">{connectionError}</p>}
@@ -97,7 +103,10 @@ export default function UtilitiesContent() {
       {active === "text" && <TextTool />}
       {active === "convert" && <ConverterTool />}
       {active === "translate" && <TranslatorTool />}
-      {active && active.startsWith("dev-") && <DeveloperTool key={active} id={active.slice(4) as DeveloperId} />}
+      {workspaceKind && active && active.startsWith("dev-")
+        ? <DeveloperCollection key={workspaceKind} kind={workspaceKind} selected={active.slice(4) as DeveloperId}
+            onSelect={(id) => openTool(`dev-${id}`)} />
+        : active && active.startsWith("dev-") && <DeveloperTool key={active} id={active.slice(4) as DeveloperId} />}
     </> : <>
       <div className="space-y-2">
         <div className="flex items-center gap-3"><div className="rounded-xl bg-zinc-900 p-3 text-white dark:bg-zinc-100 dark:text-zinc-900"><Wrench className="size-6" /></div>
@@ -112,14 +121,35 @@ export default function UtilitiesContent() {
             {(["all", "favorites", "recent"] as const).map((v) => <Button key={v} size="sm" variant={view === v ? "secondary" : "ghost"}
               onClick={() => setView(v)} className="capitalize">{v}</Button>)}
           </div>
+          {view === "all" && <div className="flex items-center gap-1 rounded-lg border p-1" role="group" aria-label="Utility display layout">
+            {(["grouped", "individual"] as const).map((layout) => <Button key={layout} size="sm"
+              variant={display === layout ? "secondary" : "ghost"} aria-pressed={display === layout}
+              onClick={() => setDisplay(layout)}>{layout === "grouped" ? "Categorized" : "Show all tools"}</Button>)}
+          </div>}
         </div>
         {([false, true] as const).map((developer) => {
           const group = visible.filter((t) => (t.category === "developer") === developer)
           return group.length > 0 && <div key={String(developer)} className="space-y-3">
           <div><h2 className="text-xl font-semibold">{developer ? "Developer Tools" : "Text & Documents"}</h2>
             <p className="text-sm text-zinc-500">{developer ? "Encode, format, inspect and test data." : "Write, convert and work with documents."}</p></div>
-          {(developer ? DEV_GROUPS.map(([kind, label]) => ({ label, tools: group.filter((t) => t.kind === kind) }))
-            : [{ label: "", tools: group }]).filter((part) => part.tools.length > 0).map((part) =>
+          {developer && grouped && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {DEV_GROUPS.map(([kind]) => {
+              const matches = group.filter((t) => t.kind === kind)
+              if (!isWorkspaceKind(kind) || !matches.length) return null
+              const collection = DEVELOPER_WORKSPACES[kind]
+              const Icon = DEV_ICONS[kind]
+              return <button key={kind} className="rounded-xl border bg-white p-5 text-left space-y-3 transition-colors hover:border-zinc-400 dark:bg-zinc-900"
+                onClick={() => openTool(matches[0].id)}>
+                <div className="inline-flex rounded-lg bg-cyan-500/10 p-2.5 text-cyan-500"><Icon className="size-5" /></div>
+                <div><h3 className="font-semibold">{collection.name}</h3>
+                  <p className="mt-1 text-sm text-zinc-500">{collection.description}</p>
+                  <p className="mt-1 text-xs text-zinc-500">{query.trim() ? "Matches: " + matches.map((t) => t.name).join(", ") : matches.length + " tools"}</p></div>
+              </button>
+            })}
+          </div>}
+          {(developer ? DEV_GROUPS.map(([kind, label]) => ({ kind, label, tools: group.filter((t) => t.kind === kind) }))
+            : [{ kind: undefined, label: "", tools: group }])
+            .filter((part) => part.tools.length > 0 && !(developer && grouped && isWorkspaceKind(part.kind))).map((part) =>
           <div key={part.label} className="space-y-2">
           {part.label && <h3 className="text-sm font-semibold text-zinc-500">{part.label}</h3>}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

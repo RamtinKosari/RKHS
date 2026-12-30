@@ -1,4 +1,14 @@
 export type DeveloperKind = "encoding" | "transform" | "cipher" | "format" | "inspect" | "compare" | "generate" | "http"
+export type WorkspaceKind = "encoding" | "transform" | "cipher" | "format"
+export const DEVELOPER_WORKSPACES: Record<WorkspaceKind, { name: string; description: string }> = {
+  encoding: { name: "Encoders and decoders", description: "Choose an encoding and convert text in either direction." },
+  transform: { name: "Text transforms", description: "Choose a transformation for your text." },
+  cipher: { name: "Ciphers", description: "Choose a cipher and shift or substitute Latin letters." },
+  format: { name: "Formatters", description: "Format, validate or compact structured documents." },
+}
+export function isWorkspaceKind(kind: DeveloperKind | undefined): kind is WorkspaceKind {
+  return kind === "encoding" || kind === "transform" || kind === "cipher" || kind === "format"
+}
 export const DEVELOPER_TOOLS = [
   { id: "ascii", name: "ASCII", kind: "encoding", description: "Convert ASCII characters to decimal codes." },
   { id: "binary", name: "Binary", kind: "encoding", description: "Convert UTF-8 bytes to binary and back." },
