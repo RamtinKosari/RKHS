@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { ArrowLeft, Binary, Braces, Code2, Dices, FileCode2, FileText, KeyRound, Languages, Palette, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
+import { ArrowLeft, Binary, Braces, Calculator, CalendarDays, Code2, Dices, FileCode2, FileText, KeyRound, Landmark, Languages, Palette, Ruler, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -10,12 +10,15 @@ import { PdfTool, OcrTool } from "./utilities/DocumentTools"
 import { MarkdownTool, TextTool, ConverterTool, TranslatorTool } from "./utilities/TextTools"
 import DeveloperTool, { DeveloperCollection } from "./utilities/DeveloperTool"
 import GeneratorCollection from "./utilities/GeneratorTool"
+import CalculatorCollection from "./utilities/CalculatorTool"
 import { DEVELOPER_TOOLS, DEVELOPER_WORKSPACES, isWorkspaceKind, type DeveloperId, type DeveloperKind } from "@/lib/developer-tools"
 import { GENERATORS, GENERATOR_GROUPS, type GeneratorGroup, type GeneratorId } from "@/lib/generators"
+import { CALCULATORS, CALCULATOR_GROUPS, type CalculatorGroup, type CalculatorId } from "@/lib/calculators"
 
-type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | `dev-${DeveloperId}` | `gen-${Exclude<GeneratorId, "uuid">}`
-type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer" | "generator"; kind?: DeveloperKind; generator?: GeneratorId; generatorGroup?: GeneratorGroup }
+type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | `dev-${DeveloperId}` | `gen-${Exclude<GeneratorId, "uuid">}` | `calc-${CalculatorId}`
+type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer" | "generator" | "calculator"; kind?: DeveloperKind; generator?: GeneratorId; generatorGroup?: GeneratorGroup; calculator?: CalculatorId; calculatorGroup?: CalculatorGroup }
 const GENERATOR_ICONS: Record<GeneratorGroup, LucideIcon> = { secrets: KeyRound, random: Dices, content: Palette }
+const CALCULATOR_ICONS: Record<CalculatorGroup, LucideIcon> = { math: Calculator, convert: Ruler, finance: Landmark, time: CalendarDays }
 function generatorToolId(id: GeneratorId): ToolId { return id === "uuid" ? "dev-uuid" : `gen-${id}` }
 const DEV_ICONS: Record<DeveloperKind, LucideIcon> = {
   encoding: Binary, transform: TextCursorInput, cipher: Code2, format: Braces,
@@ -40,6 +43,10 @@ const TOOLS: Tool[] = [
   ...GENERATORS.map((t): Tool => ({
     id: generatorToolId(t.id), name: t.name, description: t.description, icon: GENERATOR_ICONS[t.group],
     color: "text-amber-500 bg-amber-500/10", category: "generator", generator: t.id, generatorGroup: t.group,
+  })),
+  ...CALCULATORS.map((t): Tool => ({
+    id: `calc-${t.id}`, name: t.name, description: t.description, icon: CALCULATOR_ICONS[t.group],
+    color: "text-violet-500 bg-violet-500/10", category: "calculator", calculator: t.id, calculatorGroup: t.group,
   })),
 ]
 const PREFS = "rkhs-utilities-documents"
@@ -85,7 +92,8 @@ export default function UtilitiesContent() {
       const tool = TOOLS.find((t) => t.id === id)
       const workspace = isWorkspaceKind(tool?.kind) ? DEVELOPER_WORKSPACES[tool.kind] : null
       const generatorGroup = tool?.generatorGroup ? GENERATOR_GROUPS[tool.generatorGroup].name : ""
-      return tool && `${tool.name} ${tool.description} ${workspace?.name ?? ""} ${generatorGroup}`.toLowerCase().includes(query.trim().toLowerCase()) ? [tool] : []
+      const calculatorGroup = tool?.calculatorGroup ? CALCULATOR_GROUPS[tool.calculatorGroup].name : ""
+      return tool && `${tool.name} ${tool.description} ${workspace?.name ?? ""} ${generatorGroup} ${calculatorGroup}`.toLowerCase().includes(query.trim().toLowerCase()) ? [tool] : []
     })
   }, [view, recent, favorites, query])
   const tool = TOOLS.find((t) => t.id === active)
@@ -96,12 +104,12 @@ export default function UtilitiesContent() {
     {tool ? <>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" onClick={() => setActive(null)}><ArrowLeft /> Utilities</Button>
-        <span className="text-sm text-zinc-500">{tool.category === "developer" ? "Developer Tools" : tool.category === "generator" ? "Generators" : "Text & Documents"}</span>
+        <span className="text-sm text-zinc-500">{tool.category === "developer" ? "Developer Tools" : tool.category === "generator" ? "Generators" : tool.category === "calculator" ? "Calculators" : "Text & Documents"}</span>
       </div>
       <div className="flex items-center gap-3">
         <div className={cn("rounded-xl p-3", tool.color)}><tool.icon className="size-6" /></div>
-        <div><h1 className="text-2xl font-semibold tracking-tight">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].name : tool.generatorGroup ? GENERATOR_GROUPS[tool.generatorGroup].name : tool.name}</h1>
-          <p className="text-sm text-zinc-500">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].description : tool.generatorGroup ? GENERATOR_GROUPS[tool.generatorGroup].description : tool.description}</p></div>
+        <div><h1 className="text-2xl font-semibold tracking-tight">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].name : tool.generatorGroup ? GENERATOR_GROUPS[tool.generatorGroup].name : tool.calculatorGroup ? CALCULATOR_GROUPS[tool.calculatorGroup].name : tool.name}</h1>
+          <p className="text-sm text-zinc-500">{workspaceKind ? DEVELOPER_WORKSPACES[workspaceKind].description : tool.generatorGroup ? GENERATOR_GROUPS[tool.generatorGroup].description : tool.calculatorGroup ? CALCULATOR_GROUPS[tool.calculatorGroup].description : tool.description}</p></div>
         <Button variant="ghost" size="icon" className="ml-auto" aria-label={`Toggle favorite for ${tool.name}`} title={`Favorite ${tool.name}`} aria-pressed={favorites.includes(tool.id)}
           onClick={() => toggleFavorite(tool.id)}><Star className={cn(favorites.includes(tool.id) && "fill-amber-400 text-amber-400")} /></Button>
       </div>
@@ -114,6 +122,8 @@ export default function UtilitiesContent() {
       {active === "translate" && <TranslatorTool />}
       {tool.generatorGroup && tool.generator && <GeneratorCollection key={tool.generatorGroup} group={tool.generatorGroup} selected={tool.generator}
         onSelect={(id) => openTool(generatorToolId(id))} />}
+      {tool.calculatorGroup && tool.calculator && <CalculatorCollection key={tool.calculatorGroup} group={tool.calculatorGroup} selected={tool.calculator}
+        onSelect={(id) => openTool(`calc-${id}`)} />}
       {workspaceKind && active && active.startsWith("dev-")
         ? <DeveloperCollection key={workspaceKind} kind={workspaceKind} selected={active.slice(4) as DeveloperId}
             onSelect={(id) => openTool(`dev-${id}`)} />
@@ -138,12 +148,12 @@ export default function UtilitiesContent() {
               onClick={() => setDisplay(layout)}>{layout === "grouped" ? "Categorized" : "Show all tools"}</Button>)}
           </div>}
         </div>
-        {(["documents", "developer", "generator"] as const).map((category) => {
-          const developer = category === "developer", generator = category === "generator"
+        {(["documents", "developer", "generator", "calculator"] as const).map((category) => {
+          const developer = category === "developer", generator = category === "generator", calculator = category === "calculator"
           const group = visible.filter((t) => category === "documents" ? !t.category : t.category === category)
           return group.length > 0 && <div key={category} className="space-y-3">
-          <div><h2 className="text-xl font-semibold">{developer ? "Developer Tools" : generator ? "Generators" : "Text & Documents"}</h2>
-            <p className="text-sm text-zinc-500">{developer ? "Encode, format, inspect and test data." : generator ? "Generate secrets, random data and content." : "Write, convert and work with documents."}</p></div>
+          <div><h2 className="text-xl font-semibold">{developer ? "Developer Tools" : generator ? "Generators" : calculator ? "Calculators" : "Text & Documents"}</h2>
+            <p className="text-sm text-zinc-500">{developer ? "Encode, format, inspect and test data." : generator ? "Generate secrets, random data and content." : calculator ? "Calculate, convert and estimate values." : "Write, convert and work with documents."}</p></div>
           {developer && grouped && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {DEV_GROUPS.map(([kind]) => {
               const matches = group.filter((t) => t.kind === kind)
@@ -173,10 +183,27 @@ export default function UtilitiesContent() {
               </button>
             })}
           </div>}
-          {(!generator || !grouped) &&
+          {calculator && grouped && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {(Object.keys(CALCULATOR_GROUPS) as CalculatorGroup[]).map((kind) => {
+              const matches = group.filter((t) => t.calculatorGroup === kind)
+              if (!matches.length) return null
+              const collection = CALCULATOR_GROUPS[kind], Icon = CALCULATOR_ICONS[kind]
+              return <button key={kind} className="rounded-xl border bg-white p-5 text-left space-y-3 transition-colors hover:border-zinc-400 dark:bg-zinc-900"
+                onClick={() => openTool(matches[0].id)}>
+                <div className="inline-flex rounded-lg bg-violet-500/10 p-2.5 text-violet-500"><Icon className="size-5" /></div>
+                <div><h3 className="font-semibold">{collection.name}</h3>
+                  <p className="mt-1 text-sm text-zinc-500">{collection.description}</p>
+                  <p className="mt-1 text-xs text-zinc-500">{query.trim() ? "Matches: " + matches.map((t) => t.name).join(", ") : matches.length + " tools"}</p></div>
+              </button>
+            })}
+          </div>}
+          {(!(generator || calculator) || !grouped) &&
           (developer ? DEV_GROUPS.map(([kind, label]) => ({ kind, label, tools: group.filter((t) => t.kind === kind) }))
             : generator ? (Object.keys(GENERATOR_GROUPS) as GeneratorGroup[]).map((kind) => ({
                 kind: undefined, label: GENERATOR_GROUPS[kind].name, tools: group.filter((t) => t.generatorGroup === kind),
+              }))
+            : calculator ? (Object.keys(CALCULATOR_GROUPS) as CalculatorGroup[]).map((kind) => ({
+                kind: undefined, label: CALCULATOR_GROUPS[kind].name, tools: group.filter((t) => t.calculatorGroup === kind),
               }))
             : [{ kind: undefined, label: "", tools: group }])
             .filter((part) => part.tools.length > 0 && !(developer && grouped && isWorkspaceKind(part.kind))).map((part) =>

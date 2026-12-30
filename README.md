@@ -484,6 +484,9 @@ inspection tools and the HTTP tester's server allowlist.
 The [Generators guide](GENERATORS.md) covers passwords, random data, QR codes,
 placeholder text and color palettes.
 
+The [Calculators guide](CALCULATORS.md) covers math, conversions, finance and
+date calculations.
+
 ## Notes
 
 - This project is intended for **trusted local networks**.
