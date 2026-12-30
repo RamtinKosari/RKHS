@@ -4,8 +4,14 @@ import json
 import shutil
 import stat
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
+
+if __package__:
+    from .bookshelf_translation import configure_local_translation
+else:
+    from bookshelf_translation import configure_local_translation
 
 
 def install_archive(archive_path, destination):
@@ -45,6 +51,7 @@ def main():
     source.add_argument("--file", type=Path, help="Local .argosmodel archive")
     source.add_argument("--download", nargs=2, metavar=("SOURCE", "TARGET"), help="Download from the Argos index")
     args = parser.parse_args()
+    configure_local_translation()
     from argostranslate import package, settings
     if args.download:
         package.update_package_index()
@@ -53,10 +60,16 @@ def main():
                       if p.type == "translate" and p.from_code == source_code and p.to_code == target_code), None)
         if model is None:
             parser.error("No such direction in the Argos package index")
-        archive = model.download()
-    else:
-        archive = args.file
-    print(f"Installed {install_archive(archive, settings.package_data_dir)}")
+        url = next((link for link in model.links if link.startswith("https://")), None)
+        if not url:
+            parser.error("No HTTPS download is available for this direction")
+        with tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / "model.argosmodel"
+            with urllib.request.urlopen(url, timeout=60) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output, length=1024 * 1024)
+            print(f"Installed {install_archive(archive, settings.package_data_dir)}")
+        return
+    print(f"Installed {install_archive(args.file, settings.package_data_dir)}")
 
 
 if __name__ == "__main__":

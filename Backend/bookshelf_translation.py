@@ -5,12 +5,27 @@ updates the package index or downloads a sentence splitter.
 """
 import os
 import re
+import sys
 import textwrap
 import threading
 from collections import deque
 from functools import lru_cache
+from pathlib import Path
 
 _LOCK = threading.RLock()
+
+
+def configure_local_translation():
+    """Use a project-local installation when present, preserving explicit overrides."""
+    local = Path(__file__).resolve().parents[1] / ".local" / "translation"
+    python_dir = local / "python"
+    if python_dir.is_dir():
+        if str(python_dir) not in sys.path:
+            sys.path.append(str(python_dir))
+        os.environ.setdefault("ARGOS_PACKAGES_DIR", str(local / "packages"))
+
+
+configure_local_translation()
 
 
 def _packages():
@@ -50,7 +65,9 @@ def translation_languages():
             names, routes = _routes(_packages())
             return {"available": True,
                     "languages": [{"code": c, "name": n} for c, n in sorted(names.items())],
-                    "pairs": [{"source": s, "target": t} for s, t in sorted(routes)]}
+                    "pairs": [{"source": s, "target": t} for s, t in sorted(routes)],
+                    "indirectPairs": [{"source": s, "target": t, "via": [p.to_code for p in path[:-1]]}
+                                      for (s, t), path in sorted(routes.items()) if len(path) > 1]}
         except RuntimeError as exc:
             return {"available": False, "languages": [], "pairs": [], "error": str(exc)}
         except Exception:

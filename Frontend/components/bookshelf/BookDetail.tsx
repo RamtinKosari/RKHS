@@ -20,6 +20,8 @@ import {
   Loader2,
   Download,
   Layers,
+  FolderInput,
+  ImagePlus,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -62,6 +64,8 @@ export interface BookDetailProps {
   onStateChange: (bookId: string, patch: Partial<BookState>) => void
   /** Reload the library (e.g. after a cover upload). */
   onRefresh?: () => void
+  onBeforeMove?: () => Promise<void>
+  shelves?: string[]
 }
 
 export default function BookDetail({
@@ -71,10 +75,13 @@ export default function BookDetail({
   onOpenChange,
   onStateChange,
   onRefresh,
+  onBeforeMove,
+  shelves = [],
 }: BookDetailProps) {
   const [coverFailed, setCoverFailed] = useState(false)
   const [coverVersion, setCoverVersion] = useState<number>(0)
   const [readerOpen, setReaderOpen] = useState(false)
+  const [shelfPickerOpen, setShelfPickerOpen] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -82,6 +89,7 @@ export default function BookDetail({
     setCoverFailed(false)
     setCoverVersion(0)
     setReaderOpen(false)
+    setShelfPickerOpen(false)
   }, [open, book.id])
 
   const cover = useMemo(() => coverUrl(book, coverVersion), [book, coverVersion])
@@ -346,12 +354,21 @@ export default function BookDetail({
               />
             </Section>
 
+            <Section title="Shelf" icon={FolderInput}>
+              <div className="flex items-center gap-2">
+                <span className="text-sm">{book.category || "All shelves (root)"}</span>
+                <Button size="sm" variant="outline" onClick={() => setShelfPickerOpen(true)}>Change shelf</Button>
+              </div>
+              {shelfPickerOpen && <BookShelfPicker book={book} shelves={shelves} onBeforeMove={onBeforeMove}
+                onCancel={() => setShelfPickerOpen(false)} onMoved={() => {
+                  setShelfPickerOpen(false); onRefresh?.(); onOpenChange(false)
+                }} onCreated={() => onRefresh?.()} />}
+            </Section>
+
             <Section title="Cover artwork" icon={Upload}>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                JPEG / PNG / WebP up to 20 MB. Hover the cover above and click
-                to upload or replace; it saves as{" "}
-                <code>cover.&lt;ext&gt;</code> next to the book file.
-              </p>
+              <CoverUploader bookId={book.id} hasArt={!!book.cover} variant="dropzone" onUploaded={() => {
+                setCoverVersion(Date.now()); setCoverFailed(false); onRefresh?.()
+              }} />
             </Section>
           </div>
 
@@ -433,13 +450,11 @@ function TagInput({
 }) {
   const [draft, setDraft] = useState("")
   function commit() {
-    const t = draft.trim()
-    if (!t) return
-    if (values.includes(t)) {
-      setDraft("")
-      return
+    const next = [...values]
+    for (const tag of draft.split(",").map((part) => part.trim()).filter(Boolean)) {
+      if (!next.includes(tag)) next.push(tag)
     }
-    onChange([...values, t])
+    if (next.length !== values.length) onChange(next)
     setDraft("")
   }
   return (
@@ -476,7 +491,7 @@ function TagInput({
           placeholder={placeholder}
           className="h-7 text-xs"
         />
-        <Button size="sm" variant="outline" onClick={commit} className="h-7 px-2">
+        <Button size="sm" variant="outline" onClick={commit} className="h-7 px-2" aria-label="Add tag">
           <Check className="w-3 h-3" />
         </Button>
       </div>
@@ -600,14 +615,17 @@ function CoverUploader({
   bookId,
   hasArt,
   onUploaded,
+  variant = "overlay",
 }: {
   bookId: string
   hasArt: boolean
   onUploaded?: () => void
+  variant?: "overlay" | "dropzone"
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
 
   async function handleFile(file: File) {
     setError(null)
@@ -644,7 +662,22 @@ function CoverUploader({
           if (file) void handleFile(file)
         }}
       />
-      <button
+      {variant === "dropzone" ? <div
+        onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false) }}
+        onDrop={(e) => {
+          e.preventDefault(); setDragging(false)
+          if (!busy && e.dataTransfer.files[0]) void handleFile(e.dataTransfer.files[0])
+        }}
+        className={cn("rounded-lg border border-dashed p-4 flex flex-col items-center gap-2 text-center",
+          dragging ? "border-emerald-500 bg-emerald-500/10" : "border-zinc-300 dark:border-zinc-700")}>
+        <ImagePlus className="size-5 text-zinc-500" />
+        <p className="text-xs text-zinc-500">Drop a JPEG, PNG or WebP cover here, up to 20 MB.</p>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => inputRef.current?.click()}>
+          {busy ? "Uploading…" : hasArt ? "Replace cover" : "Upload cover"}
+        </Button>
+        {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      </div> : <button
         type="button"
         onClick={() => inputRef.current?.click()}
         disabled={busy}
@@ -660,7 +693,61 @@ function CoverUploader({
         <span className="text-[10px] font-medium">
           {hasArt ? "Replace" : "Add cover"}
         </span>
-      </button>
+      </button>}
     </>
   )
+}
+
+function BookShelfPicker({ book, shelves, onCancel, onMoved, onCreated, onBeforeMove }: {
+  book: BookItem; shelves: string[]; onCancel: () => void; onMoved: () => void; onCreated: () => void
+  onBeforeMove?: () => Promise<void>
+}) {
+  const [target, setTarget] = useState(book.category || "")
+  const [extraShelves, setExtraShelves] = useState<string[]>([])
+  const [name, setName] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  async function create() {
+    if (!name.trim() || busy) return
+    setBusy(true); setError("")
+    try {
+      const res = await fetch("/api/bookshelf/folders", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: name.trim() }) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || "Could not create shelf")
+      setExtraShelves((prev) => [...prev, data.path]); setTarget(data.path); setName(""); onCreated()
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not create shelf") }
+    finally { setBusy(false) }
+  }
+  async function move() {
+    setBusy(true); setError("")
+    try {
+      await onBeforeMove?.()
+      const res = await fetch("/api/bookshelf/books/move", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: book.id, target }) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || "Could not move book")
+      onMoved()
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not move book") }
+    finally { setBusy(false) }
+  }
+  return <div className="space-y-2 rounded-lg border border-zinc-300 dark:border-zinc-700 p-3">
+    <label className="block text-xs">Destination shelf
+      <select className="mt-1 block w-full rounded border bg-transparent p-2 text-sm" value={target}
+        onChange={(e) => setTarget(e.target.value)}>
+        <option value="">All shelves (root)</option>
+        {[...new Set([...shelves, ...extraShelves, ...(book.category ? [book.category] : [])])].sort()
+          .map((s) => <option key={s} value={s}>{s}</option>)}
+      </select>
+    </label>
+    <div className="flex gap-2">
+      <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="New shelf or parent/child" />
+      <Button size="sm" variant="outline" disabled={busy || !name.trim()} onClick={() => void create()}>Create</Button>
+    </div>
+    {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+    <div className="flex gap-2">
+      <Button size="sm" disabled={busy || target === (book.category || "")} onClick={() => void move()}>Move book</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+    </div>
+  </div>
 }

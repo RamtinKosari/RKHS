@@ -75,6 +75,88 @@ class ResearchApiTests(unittest.TestCase):
             self.assertEqual(list(executor.map(add, range(24))), [201] * 24)
         self.assertEqual(len(self.client.get(self.path).json["annotations"]), 24)
 
+    def test_annotation_undo_redo_and_branch(self):
+        created = self.client.post(self.path + "/annotations", json={
+            "page": 1, "quote": "A finding", "rects": [{"x": .1, "y": .1, "width": .3, "height": .05}],
+        }).json
+        annotation_id = created["annotation"]["id"]
+        history = self.path + "/history"
+        self.assertTrue(created["history"]["canUndo"])
+        self.client.patch(self.path + "/annotations/" + annotation_id, json={"comment": "Review this"})
+        undone = self.client.post(history, json={"direction": "undo"}).json
+        self.assertEqual(undone["annotations"][0]["comment"], "")
+        self.assertTrue(undone["history"]["canRedo"])
+        redone = self.client.post(history, json={"direction": "redo"}).json
+        self.assertEqual(redone["annotations"][0]["comment"], "Review this")
+        self.client.delete(self.path + "/annotations/" + annotation_id)
+        restored = self.client.post(history, json={"direction": "undo"}).json
+        self.assertEqual(restored["annotations"][0]["id"], annotation_id)
+        self.client.patch(self.path + "/annotations/" + annotation_id, json={"color": "green"})
+        self.assertEqual(self.client.post(history, json={"direction": "redo"}).status_code, 409)
+        self.assertNotIn("annotationHistory", self.client.get("/api/bookshelf/state").json["state"][self.book])
+
+    def test_reading_time_is_cumulative_and_idempotent(self):
+        endpoint = "/api/bookshelf/reading-time"
+        payload = {"sessionId": "a" * 32, "bookId": self.book,
+                   "days": {"2026-12-30": 15000, "2026-12-31": 5000}}
+        self.assertEqual(self.client.post(endpoint, json=payload).status_code, 200)
+        self.assertEqual(self.client.post(endpoint, json=payload).status_code, 200)
+        payload["days"]["2026-12-30"] = 20000
+        self.client.post(endpoint, json=payload)
+        self.assertEqual(self.client.get(endpoint).json["daily"], {"2026-12-30": 20000, "2026-12-31": 5000})
+        payload["days"] = {"2026-02-30": 1000}
+        self.assertEqual(self.client.post(endpoint, json=payload).status_code, 400)
+        payload["days"] = {"2026-12-30": -1}
+        self.assertEqual(self.client.post(endpoint, json=payload).status_code, 400)
+
+    def test_shelf_names_move_upload_and_rename(self):
+        created = self.client.post("/api/bookshelf/folders", json={"path": "Research Papers/AI Articles"})
+        self.assertEqual(created.json["path"], "Research Papers/AI Articles")
+        moved = self.client.post("/api/bookshelf/books/move", json={
+            "id": self.book, "target": "Research Papers/AI Articles",
+        })
+        self.assertEqual(moved.status_code, 200, moved.get_data(as_text=True))
+        new_id = moved.json["newId"]
+        self.client.put("/api/bookshelf/research/" + new_id, json={"summary": "Saved"})
+        renamed = self.client.post("/api/bookshelf/shelf-rename", json={"path": "Research Papers", "name": "Reading Papers"})
+        self.assertEqual(renamed.status_code, 200)
+        book = self.client.get("/api/bookshelf/library").json["items"][0]
+        self.assertEqual(book["category"], "Reading Papers/AI Articles")
+        self.assertEqual(self.client.get("/api/bookshelf/research/" + book["id"]).json["research"]["summary"], "Saved")
+        self.assertEqual(self.client.post("/api/bookshelf/folders", json={"path": "../escape"}).status_code, 400)
+
+    def test_first_shelf_and_root_upload_without_existing_root(self):
+        import io
+        with tempfile.TemporaryDirectory() as temp:
+            app = Flask("empty")
+            app.register_blueprint(make_blueprint(lambda: temp, lambda: ["Documents/Bookshelf"]))
+            client = app.test_client()
+            self.assertEqual(client.post("/api/bookshelf/folders", json={"path": "First Shelf"}).status_code, 200)
+            response = client.post("/api/bookshelf/upload", data={
+                "path": "First Shelf", "files": (io.BytesIO(b"%PDF-1.4"), "Paper.pdf"),
+            })
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+
+    def test_cover_is_specific_to_book_and_survives_copy(self):
+        import io
+        self.client.post("/api/bookshelf/upload", data={
+            "path": "", "files": (io.BytesIO(b"%PDF-1.4"), "Other.pdf"),
+        })
+        response = self.client.post("/api/bookshelf/cover/" + self.book, data={
+            "file": (io.BytesIO(b"image"), "cover.png"),
+        })
+        self.assertEqual(response.status_code, 200)
+        books = self.client.get("/api/bookshelf/library").json["items"]
+        self.assertIsNone(next(b for b in books if b["title"] == "Other")["cover"])
+        copied = self.client.post("/api/bookshelf/books/copy", json={"id": self.book, "target": "Archive"})
+        self.assertEqual(copied.status_code, 200)
+        books = self.client.get("/api/bookshelf/library").json["items"]
+        self.assertTrue(next(b for b in books if b["id"] == self.book)["cover"])
+        self.assertTrue(next(b for b in books if b["id"] == copied.json["newId"])["cover"])
+        self.client.delete("/api/bookshelf/cover/" + self.book)
+        books = self.client.get("/api/bookshelf/library").json["items"]
+        self.assertIsNone(next(b for b in books if b["id"] == self.book)["cover"])
+
 
 class TranslationTests(unittest.TestCase):
     def test_install_archive_and_reject_traversal(self):
@@ -102,6 +184,7 @@ class TranslationTests(unittest.TestCase):
              patch.object(translation, "_translate_chunk", side_effect=lambda p, t: t + ":" + p.to_code):
             info = translation.translation_languages()
             self.assertIn({"source": "es", "target": "fr"}, info["pairs"])
+            self.assertIn({"source": "es", "target": "fr", "via": ["en"]}, info["indirectPairs"])
             self.assertNotIn({"source": "fr", "target": "es"}, info["pairs"])
             self.assertEqual(translation.translate_selection("Hola.", "es", "fr"), "Hola.:en:fr")
             with self.assertRaises(ValueError):

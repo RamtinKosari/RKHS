@@ -54,6 +54,8 @@ import BookCard from "./bookshelf/BookCard"
 import type { BookCardMenu } from "./bookshelf/BookCard"
 import BookDetail from "./bookshelf/BookDetail"
 import ShelfSettings, { shelfPhotoUrl } from "./bookshelf/ShelfSettings"
+import ReadingTimeStats from "./bookshelf/ReadingTimeStats"
+import { flushReadingTimes } from "@/lib/bookshelf-reading-time"
 
 import type {
   BookFormat,
@@ -132,9 +134,33 @@ export default function BookshelfContent() {
   const [settingsPath, setSettingsPath] = useState<string[] | null>(null)
   // Book upload into the current shelf.
   const [uploadingBooks, setUploadingBooks] = useState(false)
+  const [draggingBooks, setDraggingBooks] = useState(false)
   const uploadInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingWrites = useRef(new Map<string, Promise<void>>())
+
+  // Preserve the order of rapid edits to the same book or shelf.
+  const queueWrite = useCallback((key: string, url: string, body: unknown) => {
+    const previous = pendingWrites.current.get(key) ?? Promise.resolve()
+    const next = previous.then(async () => {
+      const res = await fetch(url, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      })
+      if (!res.ok) throw new Error(`Could not save changes (${res.status})`)
+    }).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : "Could not save changes")
+    })
+    pendingWrites.current.set(key, next)
+    void next.then(() => {
+      if (pendingWrites.current.get(key) === next) pendingWrites.current.delete(key)
+    })
+  }, [])
+  const waitForWrites = useCallback(async () => {
+    while (pendingWrites.current.size) await Promise.all(pendingWrites.current.values())
+  }, [])
 
   const searchActive = search.trim().length > 0
+
+  useEffect(() => { void flushReadingTimes() }, [])
 
   // Persist view mode + caches.
   useEffect(() => {
@@ -155,6 +181,7 @@ export default function BookshelfContent() {
     setLoading(true)
     setError(null)
     try {
+      await waitForWrites()
       const [libRes, stateRes, metaRes] = await Promise.all([
         fetch(`/api/bookshelf/library`),
         fetch(`/api/bookshelf/state`),
@@ -186,7 +213,7 @@ export default function BookshelfContent() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [waitForWrites])
 
   useEffect(() => {
     let cancelled = false
@@ -309,16 +336,9 @@ export default function BookshelfContent() {
         const cur = prev[bookId] ?? { status: "none" as const }
         return { ...prev, [bookId]: { ...cur, ...patch, updatedAt: Date.now() } }
       })
-      // Fire-and-forget persistence; on failure local cache stays the source.
-      fetch(`/api/bookshelf/state/${encodeURIComponent(bookId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      }).catch(() => {
-        /* offline — local cache will be the source until reconnect */
-      })
+      queueWrite(`book:${bookId}`, `/api/bookshelf/state/${encodeURIComponent(bookId)}`, patch)
     },
-    []
+    [queueWrite]
   )
 
   const handleCreateFolder = useCallback(async () => {
@@ -359,22 +379,16 @@ export default function BookshelfContent() {
         ...prev,
         [key]: { ...prev[key], ...patch, updatedAt: Date.now() },
       }))
-      // Fire-and-forget persistence.
-      fetch(`/api/bookshelf/shelf-meta`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: key, patch }),
-      }).catch(() => {
-        /* offline — local cache holds the change until reconnect */
-      })
+      queueWrite(`shelf:${key}`, "/api/bookshelf/shelf-meta", { path: key, patch })
     },
-    []
+    [queueWrite]
   )
 
   /** Returns an error message or null on success. Navigates to the renamed shelf. */
   const handleRenameShelf = useCallback(
     async (path: string[], newName: string): Promise<string | null> => {
       try {
+        await waitForWrites()
         const res = await fetch(`/api/bookshelf/shelf-rename`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -393,13 +407,14 @@ export default function BookshelfContent() {
         return "Network error during rename"
       }
     },
-    [refresh, settingsPath]
+    [refresh, settingsPath, waitForWrites]
   )
 
   /** Returns an error message or null on success. Navigates up after deletion. */
   const handleDeleteShelf = useCallback(
     async (path: string[]): Promise<string | null> => {
       try {
+        await waitForWrites()
         const res = await fetch(
           `/api/bookshelf/folders?path=${encodeURIComponent(path.join("/"))}`,
           { method: "DELETE" }
@@ -414,11 +429,11 @@ export default function BookshelfContent() {
         return "Network error during delete"
       }
     },
-    [refresh]
+    [refresh, waitForWrites]
   )
 
   const handleUploadBooks = useCallback(
-    async (files: FileList | null) => {
+    async (files: FileList | File[] | null) => {
       if (!files || files.length === 0) return
       setUploadingBooks(true)
       setError(null)
@@ -450,6 +465,7 @@ export default function BookshelfContent() {
     async (action: "copy" | "move" | "delete", b: BookItem, target?: string) => {
       setError(null)
       try {
+        await waitForWrites()
         let res: Response
         if (action === "delete") {
           res = await fetch(`/api/bookshelf/books/${encodeURIComponent(b.id)}`, {
@@ -469,7 +485,7 @@ export default function BookshelfContent() {
         setError(err instanceof Error ? err.message : `${action} failed`)
       }
     },
-    [refresh]
+    [refresh, waitForWrites]
   )
 
   const makeBookMenu = useCallback(
@@ -664,32 +680,37 @@ export default function BookshelfContent() {
                 </div>
               )}
 
-              {section === "library" && !searchActive && (
-                <FilterBar
-                  search=""
-                  onSearch={() => {}}
-                  formatFilter={formatFilter}
-                  onFormatFilter={setFormatFilter}
-                  sort={sort}
-                  onSort={setSort}
-                  hideSearch
-                />
-              )}
-              {(section !== "library" || searchActive) && (
-                <FilterBar
+              <FilterBar
                   search={search}
                   onSearch={setSearch}
                   formatFilter={formatFilter}
                   onFormatFilter={setFormatFilter}
                   sort={sort}
                   onSort={setSort}
-                />
-              )}
+              />
 
               {error && !offline && (
                 <div className="rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-3 py-2 flex items-center gap-2 text-xs text-rose-700 dark:text-rose-200">
                   <AlertCircle className="w-3.5 h-3.5" />
                   <span className="flex-1">{error}</span>
+                </div>
+              )}
+
+              {section === "library" && !searchActive && !creatingFolder && (
+                <div
+                  onDragOver={(e) => { e.preventDefault(); setDraggingBooks(true) }}
+                  onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingBooks(false) }}
+                  onDrop={(e) => {
+                    e.preventDefault(); setDraggingBooks(false)
+                    if (!uploadingBooks) void handleUploadBooks(Array.from(e.dataTransfer.files))
+                  }}
+                  className={cn("rounded-lg border border-dashed p-3 flex flex-wrap items-center justify-center gap-2 text-xs",
+                    draggingBooks ? "border-emerald-500 bg-emerald-500/10" : "border-zinc-300 dark:border-zinc-700 text-zinc-500")}>
+                  <Upload className="size-4" />
+                  <span>Drop PDFs or EPUBs into {browsePath.join("/") || "All shelves"}</span>
+                  <Button size="xs" variant="outline" disabled={uploadingBooks} onClick={() => uploadInputRef.current?.click()}>
+                    {uploadingBooks ? "Uploading…" : "Browse files"}
+                  </Button>
                 </div>
               )}
 
@@ -846,6 +867,8 @@ export default function BookshelfContent() {
           }}
           onStateChange={handleStateChange}
           onRefresh={refresh}
+          onBeforeMove={waitForWrites}
+          shelves={allShelves}
         />
       )}
     </div>
@@ -1143,6 +1166,7 @@ function StatsPanel({
 
   return (
     <div className="space-y-4">
+      <ReadingTimeStats />
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <StatCell label="Books" value={String(total)} icon={Library} />
         <StatCell label="Finished" value={String(finished)} icon={CheckCircle2} />

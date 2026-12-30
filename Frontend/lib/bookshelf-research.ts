@@ -18,6 +18,7 @@ export interface TranslationInfo {
   available: boolean
   languages: { code: string; name: string }[]
   pairs: { source: string; target: string }[]
+  indirectPairs?: { source: string; target: string; via: string[] }[]
   error?: string
 }
 export const EMPTY_REVIEW: ResearchReview = {
@@ -36,4 +37,9 @@ export async function researchRequest<T>(path: string, method = "GET", body?: un
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`)
   return data as T
+}
+
+export interface AnnotationHistory {
+  canUndo: boolean
+  canRedo: boolean
 }

@@ -33,6 +33,8 @@ import {
   ClipboardList,
   Languages,
   ArrowLeftRight,
+  Undo2,
+  Redo2,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -42,7 +44,9 @@ import PdfResearchPanel, { ColorPicker, type ResearchTab } from "./PdfResearchPa
 import {
   EMPTY_REVIEW, HIGHLIGHT_COLORS, researchRequest,
   type HighlightColor, type PdfAnnotation, type PdfSelection, type ResearchReview,
+  type AnnotationHistory,
 } from "@/lib/bookshelf-research"
+import { useReadingTimer } from "@/lib/bookshelf-reading-time"
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -99,8 +103,13 @@ export default function PdfReader({
   const [fullscreen, setFullscreen] = useState(false)
   const [tab, setTab] = useState<ResearchTab | null>(null)
   const [selection, setSelection] = useState<PdfSelection | null>(null)
+  const [selectionPopup, setSelectionPopup] = useState<{ x: number; y: number } | null>(null)
+  const selectingRef = useRef(false)
   const [color, setColor] = useState<HighlightColor>("yellow")
   const [annotations, setAnnotations] = useState<PdfAnnotation[]>([])
+  const [history, setHistory] = useState<AnnotationHistory>({ canUndo: false, canRedo: false })
+  const [annotationBusy, setAnnotationBusy] = useState(false)
+  const mutationRef = useRef(false)
   const [review, setReview] = useState<ResearchReview>(EMPTY_REVIEW)
   const [researchReady, setResearchReady] = useState(false)
   const [researchError, setResearchError] = useState<string | null>(null)
@@ -113,6 +122,7 @@ export default function PdfReader({
   const baseWidth = Math.max(320, containerWidth - FIT_PADDING)
   const renderWidth = fitWidth ? baseWidth : Math.round(baseWidth * ZOOM_STEPS[zoomIdx])
   const pageHeight = Math.round(renderWidth * aspect)
+  useReadingTimer(bookId, open)
 
   // Reset when a new document is opened.
   useEffect(() => {
@@ -137,11 +147,12 @@ export default function PdfReader({
 
   useEffect(() => {
     let cancelled = false
-    researchRequest<{ annotations: PdfAnnotation[]; research: Partial<ResearchReview> }>(
+    researchRequest<{ annotations: PdfAnnotation[]; research: Partial<ResearchReview>; history: AnnotationHistory }>(
       `research/${encodeURIComponent(bookId)}`
     ).then((data) => {
       if (cancelled) return
       setAnnotations(data.annotations)
+      setHistory(data.history ?? { canUndo: false, canRedo: false })
       setReview({ ...EMPTY_REVIEW, ...data.research })
       setResearchReady(true)
     }).catch((e: Error) => { if (!cancelled) setResearchError(e.message) })
@@ -149,13 +160,19 @@ export default function PdfReader({
   }, [bookId])
 
   useEffect(() => {
+    function positionPopup(x: number, y: number) {
+      const width = Math.min(190, window.innerWidth - 16)
+      setSelectionPopup({ x: Math.max(8, Math.min(x - width / 2, window.innerWidth - width - 8)),
+        y: Math.max(8, y >= 58 ? y - 50 : y + 18) })
+    }
     function captureSelection() {
       const selected = window.getSelection()
       // Keep the captured selection when a toolbar or panel receives focus.
-      if (!selected || selected.isCollapsed || !selected.rangeCount) return
+      if (!selected || selected.isCollapsed || !selected.rangeCount) { setSelectionPopup(null); return }
       const surfaceFor = (node: Node | null) => (node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement)?.closest<HTMLElement>("[data-pdf-surface]")
       const surface = surfaceFor(selected.anchorNode)
       if (!surface || !readerRef.current?.contains(surface)) {
+        setSelectionPopup(null)
         return
       }
       if (surface !== surfaceFor(selected.focusNode)) { setSelection(null); return }
@@ -169,33 +186,96 @@ export default function PdfReader({
         return right - left > 1 && bottom - top > 1 ? [{ x: (left - bounds.left) / bounds.width,
           y: (top - bounds.top) / bounds.height, width: (right - left) / bounds.width, height: (bottom - top) / bounds.height }] : []
       }).slice(0, 300)
-      if (rects.length) setSelection({ page: Number(surface.dataset.pdfSurface), quote, rects })
+      if (rects.length) {
+        setSelection({ page: Number(surface.dataset.pdfSurface), quote, rects })
+        if (!selectingRef.current) {
+          const boxes = Array.from(selected.getRangeAt(0).getClientRects()).filter((r) => r.width > 1 && r.height > 1)
+          const box = boxes.at(-1)
+          if (box) positionPopup(box.right, box.top)
+        }
+      }
+    }
+    function finishSelection(e: PointerEvent) {
+      if (!selectingRef.current) return
+      selectingRef.current = false
+      captureSelection()
+      const selected = window.getSelection()
+      const node = selected?.anchorNode
+      const surface = (node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement)?.closest("[data-pdf-surface]")
+      if (selected && !selected.isCollapsed && surface && readerRef.current?.contains(surface)) positionPopup(e.clientX, e.clientY)
     }
     document.addEventListener("selectionchange", captureSelection)
-    return () => document.removeEventListener("selectionchange", captureSelection)
+    document.addEventListener("pointerup", finishSelection)
+    document.addEventListener("pointercancel", finishSelection)
+    return () => {
+      document.removeEventListener("selectionchange", captureSelection)
+      document.removeEventListener("pointerup", finishSelection)
+      document.removeEventListener("pointercancel", finishSelection)
+    }
   }, [])
 
-  const clearSelection = () => { window.getSelection()?.removeAllRanges(); setSelection(null) }
+  const clearSelection = () => { window.getSelection()?.removeAllRanges(); setSelection(null); setSelectionPopup(null) }
   const researchPath = `research/${encodeURIComponent(bookId)}`
+  function beginMutation() {
+    if (mutationRef.current) return false
+    mutationRef.current = true
+    setAnnotationBusy(true)
+    return true
+  }
+  function finishMutation() { mutationRef.current = false; setAnnotationBusy(false) }
   async function addAnnotation(data: PdfSelection & { comment: string; color: HighlightColor }) {
+    if (!beginMutation()) return false
     try {
-      const result = await researchRequest<{ annotation: PdfAnnotation }>(`${researchPath}/annotations`, "POST", data)
+      const result = await researchRequest<{ annotation: PdfAnnotation; history: AnnotationHistory }>(`${researchPath}/annotations`, "POST", data)
+      setHistory(result.history)
       setAnnotations((prev) => [...prev, result.annotation]); setResearchError(null); clearSelection(); setNotice("Saved.")
       return true
     } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not save annotation"); return false }
+    finally { finishMutation() }
   }
   async function changeAnnotation(id: string, patch: { comment?: string; color?: HighlightColor }) {
+    if (!beginMutation()) return false
     try {
-      const result = await researchRequest<{ annotations: PdfAnnotation[] }>(`${researchPath}/annotations/${id}`, "PATCH", patch)
-      setAnnotations(result.annotations); setResearchError(null); return true
+      const result = await researchRequest<{ annotations: PdfAnnotation[]; history: AnnotationHistory }>(`${researchPath}/annotations/${id}`, "PATCH", patch)
+      setAnnotations(result.annotations); setHistory(result.history); setResearchError(null); return true
     } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not update annotation"); return false }
+    finally { finishMutation() }
   }
   async function deleteAnnotation(id: string) {
+    if (!beginMutation()) return false
     try {
-      const result = await researchRequest<{ annotations: PdfAnnotation[] }>(`${researchPath}/annotations/${id}`, "DELETE")
-      setAnnotations(result.annotations); setResearchError(null); return true
+      const result = await researchRequest<{ annotations: PdfAnnotation[]; history: AnnotationHistory }>(`${researchPath}/annotations/${id}`, "DELETE")
+      setAnnotations(result.annotations); setHistory(result.history); setResearchError(null); return true
     } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not delete annotation"); return false }
+    finally { finishMutation() }
   }
+  async function travelHistory(direction: "undo" | "redo") {
+    if (!beginMutation()) return
+    try {
+      const result = await researchRequest<{ annotations: PdfAnnotation[]; history: AnnotationHistory }>(
+        `${researchPath}/history`, "POST", { direction })
+      setAnnotations(result.annotations); setHistory(result.history); setResearchError(null)
+      setNotice(direction === "undo" ? "Annotation change undone." : "Annotation change restored.")
+    } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not change annotation history") }
+    finally { finishMutation() }
+  }
+  useEffect(() => {
+    if (!open) return
+    function onHistoryKey(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName) ||
+          (e.target as HTMLElement)?.isContentEditable) return
+      const key = e.key.toLowerCase()
+      const direction = key === "z" ? (e.shiftKey ? "redo" : "undo") : key === "y" ? "redo" : null
+      if (!direction || !(direction === "undo" ? history.canUndo : history.canRedo)) return
+      e.preventDefault()
+      void travelHistory(direction)
+    }
+    window.addEventListener("keydown", onHistoryKey)
+    return () => window.removeEventListener("keydown", onHistoryKey)
+    // History and the book path determine the available actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, history, researchPath])
   async function saveReview(draft: ResearchReview) {
     try {
       const result = await researchRequest<{ research: ResearchReview }>(researchPath, "PUT", draft)
@@ -443,6 +523,10 @@ export default function PdfReader({
           </Button>
         </div>
         <div className="flex items-center gap-1 border-l border-zinc-800 pl-2">
+          <Button size="icon-sm" variant="ghost" aria-label="Undo annotation change" title="Undo (Ctrl/⌘ Z)"
+            disabled={!history.canUndo || annotationBusy} onClick={() => void travelHistory("undo")}><Undo2 className="size-4" /></Button>
+          <Button size="icon-sm" variant="ghost" aria-label="Redo annotation change" title="Redo (Ctrl/⌘ Shift Z)"
+            disabled={!history.canRedo || annotationBusy} onClick={() => void travelHistory("redo")}><Redo2 className="size-4" /></Button>
           <Button size="icon-sm" variant={tab === "notes" ? "secondary" : "ghost"} aria-label="Highlights and notes"
             onClick={() => setTab(tab === "notes" ? null : "notes")}><MessageSquare className="size-4" /></Button>
           <Button size="icon-sm" variant={tab === "review" ? "secondary" : "ghost"} aria-label="Article review"
@@ -467,7 +551,7 @@ export default function PdfReader({
       {selection ? <>
         <Highlighter className="size-4" />
         <ColorPicker color={color} onChange={setColor} />
-        <Button size="sm" disabled={!researchReady} onMouseDown={(e) => e.preventDefault()}
+        <Button size="sm" disabled={!researchReady || annotationBusy} onMouseDown={(e) => e.preventDefault()}
           onClick={() => void addAnnotation({ ...selection, comment: "", color })}>Highlight</Button>
         <Button size="sm" variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => setTab("notes")}>Comment</Button>
         <Button size="sm" variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => setTab("translate")}>Translate</Button>
@@ -483,8 +567,8 @@ export default function PdfReader({
       <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
       <div
         ref={scrollRef}
-        onScroll={handleScroll}
-        onPointerDown={() => setSelection(null)}
+        onScroll={() => { handleScroll(); setSelectionPopup(null) }}
+        onPointerDown={() => { selectingRef.current = true; setSelection(null); setSelectionPopup(null) }}
         tabIndex={0}
         className="relative flex-1 min-h-0 overflow-auto outline-none bg-zinc-800 dark:bg-black focus-visible:ring-0"
       >
@@ -566,6 +650,19 @@ export default function PdfReader({
           </div>
         </Document>
       </div>
+      {selection && selectionPopup && <div role="toolbar" aria-label="Selected text actions"
+        className="fixed z-[110] flex items-center gap-1 rounded-lg border border-zinc-600 bg-zinc-900 p-1.5 shadow-xl"
+        style={{ left: selectionPopup.x, top: selectionPopup.y }} onMouseDown={(e) => e.preventDefault()}>
+        {(Object.keys(HIGHLIGHT_COLORS) as HighlightColor[]).map((c) => <button key={c} type="button"
+          aria-label={`Highlight ${c}`} title={`Highlight ${c}`} disabled={!researchReady || annotationBusy}
+          className="size-6 rounded-full border border-white/40 hover:ring-2 hover:ring-white disabled:opacity-50"
+          style={{ backgroundColor: HIGHLIGHT_COLORS[c].replace(/, \.[\d]+\)/, ", 1)") }}
+          onClick={() => { setColor(c); void addAnnotation({ ...selection, comment: "", color: c }) }} />)}
+        <button type="button" title="Comment on selection" aria-label="Comment on selection" className="p-1 text-zinc-200 hover:text-white"
+          onClick={() => { setSelectionPopup(null); setTab("notes") }}><MessageSquare className="size-4" /></button>
+        <button type="button" title="Translate selection" aria-label="Translate selection" className="p-1 text-zinc-200 hover:text-white"
+          onClick={() => { setSelectionPopup(null); setTab("translate") }}><Languages className="size-4" /></button>
+      </div>}
       {tab && !researchReady && tab !== "translate" && <aside className="p-3 text-xs text-zinc-300">
         {researchError || "Loading research notes…"}
         <button className="ml-2 underline" onClick={() => setTab(null)}>Close</button>

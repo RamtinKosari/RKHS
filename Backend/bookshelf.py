@@ -30,6 +30,7 @@ import mimetypes
 import threading
 import uuid
 import math
+from datetime import date
 
 if __package__:
     from .bookshelf_translation import translation_languages, translate_selection
@@ -46,6 +47,8 @@ _COVER_MAX_BYTES = 20 * 1024 * 1024  # 20 MB safety cap on cover uploads
 _ALLOWED_STATUS = {"none", "plan", "reading", "completed", "dropped"}
 _STATE_SAVE_LOCK = threading.Lock()
 _STATE_TRANSACTION_LOCK = threading.RLock()
+_READING_TIME_LOCK = threading.RLock()
+_ANNOTATION_HISTORY_LIMIT = 100
 
 try:  # Optional dependency — page counts are best-effort.
     from pypdf import PdfReader as _PdfReader  # type: ignore
@@ -86,11 +89,23 @@ def _read_text(path: str) -> str | None:
 
 def _file_safe_join(base: str, *parts: str) -> str | None:
     """Join paths under base, rejecting escape attempts."""
-    base_abs = os.path.abspath(base)
-    candidate = os.path.abspath(os.path.join(base_abs, *parts))
+    base_abs = os.path.realpath(base)
+    candidate = os.path.realpath(os.path.join(base_abs, *parts))
     if os.path.commonpath([base_abs, candidate]) != base_abs:
         return None
     return candidate
+
+
+def _normalize_shelf_path(raw) -> str | None:
+    """Keep existing folder names intact while rejecting unsafe path segments."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    parts = [p.strip() for p in raw.strip().replace("\\", "/").split("/") if p.strip()]
+    if any(p.startswith(".") or any(ord(c) < 32 or c in '<>:"|?*' for c in p) for p in parts):
+        return None
+    return "/".join(parts)
 
 
 def _parse_title(stem: str) -> dict:
@@ -196,6 +211,31 @@ class StateStore:
             self._save()
 
 
+def _annotation_history(state: dict) -> dict:
+    history = state.get("annotationHistory") or {}
+    return {"undo": list(history.get("undo", [])), "redo": list(history.get("redo", []))}
+
+
+def _history_available(history: dict) -> dict:
+    return {"canUndo": bool(history["undo"]), "canRedo": bool(history["redo"])}
+
+
+def _record_annotation(history: dict, before, after, index: int) -> None:
+    if before == after:
+        return
+    history["undo"] = (history["undo"] + [{"before": before, "after": after, "index": index}])[-_ANNOTATION_HISTORY_LIMIT:]
+    history["redo"] = []
+
+
+def _apply_annotation_change(annotations: list, change: dict, undo: bool) -> None:
+    before, after = change["before"], change["after"]
+    source, target = (after, before) if undo else (before, after)
+    if source:
+        annotations[:] = [a for a in annotations if a["id"] != source["id"]]
+    if target:
+        annotations.insert(min(change["index"], len(annotations)), target)
+
+
 # ------------------------------------------------------------------ #
 # Library scanning
 # ------------------------------------------------------------------ #
@@ -233,7 +273,8 @@ def _list_books(folder: str) -> list[str]:
     )
 
 
-def _detect_cover(folder: str, book_stem: str | None = None) -> str | None:
+def _detect_cover(folder: str, book_stem: str | None = None, shared_folder: bool = False,
+                  legacy_id: str | None = None) -> str | None:
     """Find cover artwork. Prefers ``cover.<ext>`` / ``poster.<ext>`` /
     ``folder.<ext>``, then ``<slug>.cover.<ext>`` for loose files, then any
     image in the folder."""
@@ -242,11 +283,16 @@ def _detect_cover(folder: str, book_stem: str | None = None) -> str | None:
     if book_stem:
         slug = _slugify(book_stem)
         candidates += [f"{slug}.{n}.{ext}" for n in names for ext in _IMAGE_EXTS]
-    candidates += [f"{n}.{ext}" for n in names for ext in _IMAGE_EXTS]
+    if legacy_id:
+        candidates += [f"{legacy_id}.cover.{ext}" for ext in _IMAGE_EXTS]
+    if not shared_folder:
+        candidates += [f"{n}.{ext}" for n in names for ext in _IMAGE_EXTS]
     for name in candidates:
         full = os.path.join(folder, name)
         if os.path.isfile(full):
             return name
+    if shared_folder:
+        return None
     for e in sorted(os.listdir(folder)):
         if _is_image(e) and not e.startswith("."):
             return e
@@ -256,7 +302,7 @@ def _detect_cover(folder: str, book_stem: str | None = None) -> str | None:
 def _scan_book_file(dir_abs: str, dir_rel: str, category: str, filename: str,
                     folder_cover: str | None = None,
                     author: str | None = None,
-                    description: str | None = None) -> dict:
+                    description: str | None = None, shared_folder: bool = False) -> dict:
     """Build a normalized book item for one PDF/EPUB file."""
     stem, ext = os.path.splitext(filename)
     ext = ext.lstrip(".").lower()
@@ -269,7 +315,7 @@ def _scan_book_file(dir_abs: str, dir_rel: str, category: str, filename: str,
     item_rel = f"{dir_rel}/{stem}".replace("\\", "/")
     file_rel = f"{dir_rel}/{filename}".replace("\\", "/")
     slug = _slugify(item_rel)
-    cover = _detect_cover(dir_abs, stem) or folder_cover
+    cover = _detect_cover(dir_abs, stem, shared_folder, slug) or (None if shared_folder else folder_cover)
     return {
         "id": slug,
         "title": parsed["title"],
@@ -322,7 +368,7 @@ def scan_library(upload_folder: str, roots) -> list[dict]:
             for b in books:
                 items.append(_scan_book_file(
                     dir_abs, dir_rel, cat, b,
-                    folder_cover=_detect_cover(dir_abs, os.path.splitext(b)[0]) or folder_cover,
+                    shared_folder=True,
                     author=folder_author, description=folder_desc,
                 ))
         for sub in _list_subdirs(dir_abs):
@@ -490,6 +536,7 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             st = dict(state.get(b["id"], {}))
             st.pop("annotations", None)
             st.pop("research", None)
+            st.pop("annotationHistory", None)
             if not b.get("pageCount"):
                 b["pageCount"] = st.get("pageCount")
             b["state"] = st
@@ -504,14 +551,62 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
 
     @bp.get("/state")
     def get_state():
-        return jsonify({"state": _state_store().all()})
+        state = _state_store().all()
+        return jsonify({"state": {k: {f: v for f, v in s.items() if f != "annotationHistory"}
+                                   for k, s in state.items()}})
+
+    def _reading_store():
+        return StateStore(os.path.join(get_upload_folder(), ".bookshelf_reading_time.json"))
+
+    @bp.get("/reading-time")
+    def reading_time():
+        daily = {}
+        with _READING_TIME_LOCK:
+            for session in _reading_store().all().values():
+                for day, milliseconds in session.get("days", {}).items():
+                    daily[day] = daily.get(day, 0) + milliseconds
+        return jsonify({"daily": daily})
+
+    @bp.post("/reading-time")
+    def record_reading_time():
+        """Merge cumulative per-day session totals, making retries idempotent."""
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid reading session"}), 400
+        session_id, book_id, days = data.get("sessionId"), data.get("bookId"), data.get("days")
+        if (not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{32}", session_id)
+                or not isinstance(book_id, str) or not book_id or len(book_id) > 500
+                or not isinstance(days, dict) or not 1 <= len(days) <= 366):
+            return jsonify({"error": "Invalid reading session"}), 400
+        for day, ms in days.items():
+            try:
+                valid_day = isinstance(day, str) and date.fromisoformat(day).isoformat() == day
+            except ValueError:
+                valid_day = False
+            if not valid_day or type(ms) is not int or not 0 <= ms <= 27 * 60 * 60 * 1000:
+                return jsonify({"error": "Invalid reading time"}), 400
+        with _READING_TIME_LOCK:
+            store = _reading_store()
+            sessions = store.all()
+            existing = sessions.get(session_id)
+            if existing and existing["bookId"] != book_id:
+                return jsonify({"error": "Session belongs to another book"}), 409
+            if not existing and not _get_book(book_id):
+                return jsonify({"error": "Book not found"}), 404
+            totals = dict((existing or {}).get("days", {}))
+            for day, ms in days.items():
+                totals[day] = max(totals.get(day, 0), ms)
+            sessions[session_id] = {"bookId": book_id, "days": totals}
+            store.replace_all(sessions)
+        return jsonify({"ok": True})
 
     @bp.get("/research/<book_id>")
     def get_research(book_id):
         if not _get_book(book_id):
             return jsonify({"error": "Book not found"}), 404
         state = _state_store().get(book_id)
-        return jsonify({"annotations": state.get("annotations", []), "research": state.get("research", {})})
+        return jsonify({"annotations": state.get("annotations", []), "research": state.get("research", {}),
+                        "history": _history_available(_annotation_history(state))})
 
     @bp.put("/research/<book_id>")
     def save_research(book_id):
@@ -557,12 +652,15 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
                       "color": color, "rects": rects, "createdAt": int(time.time())}
         with _STATE_TRANSACTION_LOCK:
             store = _state_store()
-            annotations = list(store.get(book_id).get("annotations", []))
+            state = store.get(book_id)
+            annotations = list(state.get("annotations", []))
             if len(annotations) >= 500:
                 return jsonify({"error": "Annotation limit reached"}), 400
+            history = _annotation_history(state)
+            _record_annotation(history, None, annotation, len(annotations))
             annotations.append(annotation)
-            store.upsert(book_id, {"annotations": annotations})
-        return jsonify({"annotation": annotation}), 201
+            store.upsert(book_id, {"annotations": annotations, "annotationHistory": history})
+        return jsonify({"annotation": annotation, "history": _history_available(history)}), 201
 
     @bp.patch("/research/<book_id>/annotations/<annotation_id>")
     @bp.delete("/research/<book_id>/annotations/<annotation_id>")
@@ -578,16 +676,42 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             return jsonify({"error": "Invalid annotation"}), 400
         with _STATE_TRANSACTION_LOCK:
             store = _state_store()
-            annotations = list(store.get(book_id).get("annotations", []))
+            state = store.get(book_id)
+            annotations = list(state.get("annotations", []))
+            history = _annotation_history(state)
             index = next((i for i, a in enumerate(annotations) if a.get("id") == annotation_id), None)
             if index is None:
                 return jsonify({"error": "Annotation not found"}), 404
             if request.method == "DELETE":
-                annotations.pop(index)
+                before = annotations.pop(index)
+                _record_annotation(history, before, None, index)
             else:
-                annotations[index] = {**annotations[index], **{k: data[k] for k in ("comment", "color") if k in data}}
-            store.upsert(book_id, {"annotations": annotations})
-        return jsonify({"annotations": annotations})
+                before = annotations[index]
+                annotations[index] = {**before, **{k: data[k] for k in ("comment", "color") if k in data}}
+                _record_annotation(history, before, annotations[index], index)
+            store.upsert(book_id, {"annotations": annotations, "annotationHistory": history})
+        return jsonify({"annotations": annotations, "history": _history_available(history)})
+
+    @bp.post("/research/<book_id>/history")
+    def annotation_history(book_id):
+        if not _get_book(book_id):
+            return jsonify({"error": "Book not found"}), 404
+        data = request.get_json(silent=True) or {}
+        direction = data.get("direction") if isinstance(data, dict) else None
+        if direction not in ("undo", "redo"):
+            return jsonify({"error": "Choose undo or redo"}), 400
+        with _STATE_TRANSACTION_LOCK:
+            store = _state_store()
+            state = store.get(book_id)
+            annotations = list(state.get("annotations", []))
+            history = _annotation_history(state)
+            if not history[direction]:
+                return jsonify({"error": f"Nothing to {direction}"}), 409
+            change = history[direction].pop()
+            _apply_annotation_change(annotations, change, direction == "undo")
+            history["redo" if direction == "undo" else "undo"].append(change)
+            store.upsert(book_id, {"annotations": annotations, "annotationHistory": history})
+        return jsonify({"annotations": annotations, "history": _history_available(history)})
 
     @bp.get("/translate/languages")
     def translate_languages():
@@ -608,12 +732,14 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
 
     @bp.get("/state/<book_id>")
     def get_one_state(book_id):
-        return jsonify({"state": _state_store().get(book_id)})
+        state = dict(_state_store().get(book_id))
+        state.pop("annotationHistory", None)
+        return jsonify({"state": state})
 
     @bp.post("/state/<book_id>")
     def upsert_state(book_id):
         data = request.get_json(silent=True) or {}
-        if not isinstance(data, dict) or any(k in data for k in ("annotations", "research")):
+        if not isinstance(data, dict) or any(k in data for k in ("annotations", "research", "annotationHistory")):
             return jsonify({"error": "Use the research endpoints for annotations and reviews"}), 400
         if "status" in data and data["status"] not in _ALLOWED_STATUS:
             return jsonify({"error": f"status must be one of {sorted(_ALLOWED_STATUS)}"}), 400
@@ -710,7 +836,8 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         # cover with the book slug so it doesn't leak onto sibling books.
         parent_listing_has_multiple = len(_list_books(base)) > 1
         if parent_listing_has_multiple:
-            target_name = f"{book['id']}.cover.{ext}"
+            stem = _slugify(os.path.splitext(book["filename"])[0])
+            target_name = f"{stem}.cover.{ext}"
         else:
             target_name = f"cover.{ext}"
         target_path = os.path.join(base, target_name)
@@ -720,6 +847,19 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
                 return jsonify({"error": "Cover image too large (max 20 MB)"}), 400
             upload.seek(0)
             upload.save(target_path)
+            prefix = target_name.rsplit(".", 1)[0]
+            prefixes = {prefix}
+            if not parent_listing_has_multiple:
+                stem = _slugify(os.path.splitext(book["filename"])[0])
+                prefixes.update({f"{stem}.cover", f"{book['id']}.cover"})
+            for old_prefix in prefixes:
+                for other_ext in _IMAGE_EXTS:
+                    old = os.path.join(base, f"{old_prefix}.{other_ext}")
+                    if old != target_path and os.path.isfile(old):
+                        try:
+                            os.remove(old)
+                        except OSError:
+                            pass
         except OSError as exc:
             return jsonify({"error": f"Failed to write file: {exc}"}), 500
         return jsonify({"ok": True, "name": target_name})
@@ -733,8 +873,11 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         if not base or not os.path.isdir(base):
             return jsonify({"error": "Book folder missing on disk"}), 404
         removed = []
-        candidates = [f"{book['id']}.cover.{e}" for e in _IMAGE_EXTS]
-        candidates += [f"cover.{e}" for e in _IMAGE_EXTS]
+        stem = _slugify(os.path.splitext(book["filename"])[0])
+        prefixes = [f"{stem}.cover", f"{book['id']}.cover"]
+        if len(_list_books(base)) <= 1:
+            prefixes.append("cover")
+        candidates = [f"{prefix}.{e}" for prefix in prefixes for e in _IMAGE_EXTS]
         for name in candidates:
             p = os.path.join(base, name)
             if os.path.isfile(p):
@@ -753,24 +896,22 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         a bookshelf root. Intermediate folders are created as needed.
         """
         data = request.get_json(silent=True) or {}
-        raw = (data.get("path") or "").strip().replace("\\", "/")
-        segments = [s.strip() for s in raw.split("/") if s.strip()]
-        if not segments:
-            return jsonify({"error": "path is required"}), 400
-        if any(s in {".", ".."} for s in segments):
-            return jsonify({"error": "Invalid path segment"}), 400
-        safe_segments = [secure_filename(s) for s in segments]
-        if any(not s for s in safe_segments):
-            return jsonify({"error": "Folder name contains invalid characters"}), 400
+        if not isinstance(data, dict):
+            return jsonify({"error": "A valid shelf path is required"}), 400
+        path = _normalize_shelf_path(data.get("path"))
+        if not path:
+            return jsonify({"error": "A valid shelf path is required"}), 400
+        safe_segments = path.split("/")
 
         for root in roots_getter() or _DEFAULT_ROOTS:
             root_abs = _file_safe_join(get_upload_folder(), root.replace("\\", "/"))
-            if not root_abs or not os.path.isdir(root_abs):
+            if not root_abs:
                 continue
             candidate = _file_safe_join(root_abs, *safe_segments)
             if not candidate:
                 continue
             try:
+                os.makedirs(root_abs, exist_ok=True)
                 os.makedirs(candidate, exist_ok=True)
             except OSError as exc:
                 return jsonify({"error": f"Failed to create folder: {exc}"}), 500
@@ -793,18 +934,7 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         return d
 
     def _norm_shelf_path(raw) -> str | None:
-        """Normalize a client-supplied shelf path; None if invalid."""
-        raw = (raw or "").strip().replace("\\", "/")
-        parts = [p.strip() for p in raw.split("/") if p.strip()]
-        safe: list[str] = []
-        for p in parts:
-            if p in {".", ".."}:
-                return None
-            sp = secure_filename(p)
-            if not sp:
-                return None
-            safe.append(sp)
-        return "/".join(safe)
+        return _normalize_shelf_path(raw)
 
     @bp.get("/shelves-meta")
     def get_shelves_meta():
@@ -932,7 +1062,14 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         target = None
         for root_rel in roots_getter() or _DEFAULT_ROOTS:
             root_abs = _file_safe_join(get_upload_folder(), root_rel.replace("\\", "/"))
-            if not root_abs or not os.path.isdir(root_abs):
+            if not root_abs:
+                continue
+            if not shelf:
+                try:
+                    os.makedirs(root_abs, exist_ok=True)
+                except OSError as exc:
+                    return jsonify({"error": f"Failed to create bookshelf root: {exc}"}), 500
+            if not os.path.isdir(root_abs):
                 continue
             segs = [s for s in shelf.split("/") if s]
             cand = _file_safe_join(root_abs, *segs) if segs else root_abs
@@ -987,10 +1124,10 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         """
         data = request.get_json(silent=True) or {}
         old = _norm_shelf_path(data.get("path"))
-        new_name = secure_filename((data.get("name") or "").strip())
+        new_name = _normalize_shelf_path(data.get("name"))
         if not old:
             return jsonify({"error": "path is required"}), 400
-        if not new_name:
+        if not new_name or "/" in new_name:
             return jsonify({"error": "name is required"}), 400
         parent = old.rsplit("/", 1)[0] if "/" in old else ""
         new = f"{parent}/{new_name}" if parent else new_name
@@ -1007,12 +1144,8 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             if cat == old or cat.startswith(old + "/"):
                 stem = b["filename"].rsplit(".", 1)[0]
                 new_cat = new if cat == old else new + cat[len(old):]
-                root_rel = next(
-                    (r for r in roots
-                     if os.path.isdir(os.path.join(uf, r.replace("\\", "/")))
-                     and _file_safe_join(uf, *f"{r}/{cat}".replace("\\", "/").split("/"))),
-                    roots[0] if roots else "",
-                )
+                root_rel = next((r for r in roots if b["path"].replace("\\", "/").startswith(
+                    r.replace("\\", "/").rstrip("/") + "/")), roots[0] if roots else "")
                 mapping[b["id"]] = _compute_book_id(root_rel, new_cat, stem)
 
         performed = False
@@ -1146,15 +1279,24 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             counter += 1
         return dest
 
-    def _move_book_art(src_dir: str, dst_dir: str, old_stem: str, new_stem: str) -> None:
-        """Move per-file cover art (<slug>.cover.<ext>) along with the book."""
+    def _move_book_art(src_dir: str, dst_dir: str, old_stem: str, new_stem: str,
+                       cover: str | None = None, copy: bool = False) -> None:
+        """Preserve the book's artwork without moving shared folder artwork."""
         old_slug = _slugify(old_stem)
         new_slug = _slugify(new_stem)
-        for ext in _IMAGE_EXTS:
-            src = os.path.join(src_dir, f"{old_slug}.cover.{ext}")
-            if os.path.isfile(src):
+        candidates = [f"{old_slug}.cover.{ext}" for ext in _IMAGE_EXTS]
+        if cover and os.path.basename(cover) == cover:
+            candidates.append(cover)
+        for name in dict.fromkeys(candidates):
+            src = os.path.join(src_dir, name)
+            ext = name.rsplit(".", 1)[-1].lower()
+            dst = os.path.join(dst_dir, f"{new_slug}.cover.{ext}")
+            if ext in _IMAGE_EXTS and os.path.isfile(src) and not os.path.exists(dst):
                 try:
-                    shutil.move(src, os.path.join(dst_dir, f"{new_slug}.cover.{ext}"))
+                    if not copy and name == f"{old_slug}.cover.{ext}":
+                        shutil.move(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
                 except OSError:
                     pass
 
@@ -1194,7 +1336,7 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         if book_id != new_id and book_id in sd:
             sd[new_id] = sd.pop(book_id)
             st.replace_all(sd)
-        _move_book_art(os.path.dirname(src_abs), dst_dir, old_stem, new_stem)
+        _move_book_art(os.path.dirname(src_abs), dst_dir, old_stem, new_stem, book.get("cover"))
         return jsonify({"ok": True, "newId": new_id})
 
     @bp.post("/books/copy")
@@ -1222,7 +1364,7 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             return jsonify({"error": f"Copy failed: {exc}"}), 500
         new_stem = os.path.splitext(os.path.basename(dest))[0]
         _move_book_art(os.path.dirname(src_abs), dst_dir,
-                       os.path.splitext(filename)[0], new_stem)
+                       os.path.splitext(filename)[0], new_stem, book.get("cover"), copy=True)
         return jsonify({"ok": True, "newId": _compute_book_id(dst_root, target, new_stem)})
 
     @bp.delete("/books/<book_id>")

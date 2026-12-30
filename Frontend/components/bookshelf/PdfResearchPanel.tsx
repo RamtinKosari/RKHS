@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { X, Trash2, ArrowRight, Loader2 } from "lucide-react"
+import { X, Trash2, ArrowRight, ArrowLeftRight, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -159,35 +159,42 @@ function TranslationPanel({ selection }: { selection: PdfSelection | null }) {
     researchRequest<TranslationInfo>("translate/languages").then((data) => {
       if (cancelled) return
       setInfo(data)
-      if (data.pairs[0]) { setSource(data.pairs[0].source); setTarget(data.pairs[0].target) }
+      const preferred = data.pairs.find((p) => p.source === "en" && p.target === "fa") ?? data.pairs[0]
+      if (preferred) { setSource(preferred.source); setTarget(preferred.target) }
     }).catch((e: Error) => { if (!cancelled) setError(e.message) })
     return () => { cancelled = true }
   }, [])
   const sources = [...new Set(info?.pairs.map((p) => p.source) ?? [])]
   const targets = [...new Set(info?.pairs.filter((p) => p.source === source).map((p) => p.target) ?? [])]
   const name = (code: string) => info?.languages.find((l) => l.code === code)?.name ?? code
+  const canSwap = info?.pairs.some((p) => p.source === target && p.target === source)
+  const via = info?.indirectPairs?.find((p) => p.source === source && p.target === target)?.via
   return <div className="space-y-3">
     <p className="text-xs text-zinc-400">Translation runs on the RKHS server using installed Argos models.</p>
     {!info && !error && <Loader2 className="size-4 animate-spin" />}
     {info && (!info.available || !info.pairs.length) && <p className="text-xs text-amber-300">{info.error || "No language pairs installed. See the Bookshelf setup guide."}</p>}
     {info?.pairs.length ? <>
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-xs">From<select className="block w-full bg-zinc-950 border border-zinc-700 rounded p-1" value={source}
-          onChange={(e) => { const s = e.target.value; setSource(s); setTarget(info.pairs.find((p) => p.source === s)?.target ?? "") }}>
+        <label className="text-xs">From<select disabled={busy} className="block w-full bg-zinc-950 border border-zinc-700 rounded p-1" value={source}
+          onChange={(e) => { const s = e.target.value; setSource(s); setTarget(info.pairs.find((p) => p.source === s)?.target ?? ""); setResult("") }}>
           {sources.map((s) => <option key={s} value={s}>{name(s)}</option>)}</select></label>
-        <label className="text-xs">To<select className="block w-full bg-zinc-950 border border-zinc-700 rounded p-1" value={target} onChange={(e) => setTarget(e.target.value)}>
+        <label className="text-xs">To<select disabled={busy} className="block w-full bg-zinc-950 border border-zinc-700 rounded p-1" value={target} onChange={(e) => { setTarget(e.target.value); setResult("") }}>
           {targets.map((t) => <option key={t} value={t}>{name(t)}</option>)}</select></label>
       </div>
-      {selection && <Button size="sm" variant="outline" onClick={() => setText(selection.quote)}>Use selected text</Button>}
-      <textarea className="w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm" rows={5} maxLength={3000}
-        value={text} onChange={(e) => setText(e.target.value)} placeholder="Select or paste text…" />
+      <Button size="sm" variant="outline" disabled={!canSwap || busy} onClick={() => { setSource(target); setTarget(source); setResult("") }}>
+        <ArrowLeftRight className="size-3.5" /> Swap languages
+      </Button>
+      {via?.length ? <p className="text-xs text-amber-300">Translates through {via.map(name).join(" and ")}. This can reduce accuracy.</p> : null}
+      {selection && <Button size="sm" variant="outline" disabled={busy} onClick={() => { setText(selection.quote); setResult("") }}>Use selected text</Button>}
+      <textarea dir="auto" lang={source} disabled={busy} className="w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm" rows={5} maxLength={3000}
+        value={text} onChange={(e) => { setText(e.target.value); setResult("") }} placeholder="Select or paste text…" />
       <Button size="sm" disabled={busy || !text.trim() || !source || !target} onClick={async () => {
         setBusy(true); setError(""); setResult("")
         try { const data = await researchRequest<{ text: string }>("translate", "POST", { text, source, target }); setResult(data.text) }
         catch (e) { setError(e instanceof Error ? e.message : "Translation failed") }
         finally { setBusy(false) }
       }}>{busy ? "Translating…" : "Translate locally"}</Button>
-      {result && <p className="text-sm whitespace-pre-wrap rounded border border-zinc-700 p-2">{result}</p>}
+      {result && <p dir="auto" lang={target} className="text-sm whitespace-pre-wrap rounded border border-zinc-700 p-2">{result}</p>}
     </> : null}
     {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
   </div>
