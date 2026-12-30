@@ -478,6 +478,9 @@ The [Text & Documents tools](UTILITIES_DOCUMENTS.md) include Markdown editing,
 PDF processing, OCR, text transformation, conversion and offline translation.
 See the linked guide for optional dependencies and usage.
 
+The [Developer Tools guide](DEVELOPER_TOOLS.md) covers encoders, formatters,
+inspection tools and the HTTP tester's server allowlist.
+
 ## Notes
 
 - This project is intended for **trusted local networks**.

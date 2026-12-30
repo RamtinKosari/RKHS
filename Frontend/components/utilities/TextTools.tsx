@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { cn } from "@/lib/utils"
 import { researchRequest, type TranslationInfo } from "@/lib/bookshelf-research"
 import { checkResponse, DOCUMENT_API, downloadText, errorMessage } from "@/lib/utilities-documents"
+import DiffViewer from "./DiffViewer"
 
 const DRAFT_KEY = "rkhs-utilities-markdown-draft"
 const FORMATS = ["txt", "md", "html"] as const
@@ -191,9 +192,15 @@ const TRANSFORMS: { name: string; run: (s: string) => string }[] = [
 export function TextTool() {
   const [text, setText] = useState("")
   const [previous, setPrevious] = useState<string | null>(null)
+  const [tab, setTab] = useState<"edit" | "compare">("edit")
   const stats = useMemo(() => ({ characters: Array.from(text).length, words: text.trim() ? text.trim().split(/\s+/).length : 0,
     lines: text ? text.split("\n").length : 0 }), [text])
   return <div className="space-y-4">
+    <div className="flex gap-2">
+      <Button size="sm" variant={tab === "edit" ? "secondary" : "outline"} onClick={() => setTab("edit")}>Text toolkit</Button>
+      <Button size="sm" variant={tab === "compare" ? "secondary" : "outline"} onClick={() => setTab("compare")}>Compare texts</Button>
+    </div>
+    {tab === "compare" ? <DiffViewer /> : <>
     <div className="grid grid-cols-3 gap-2">{Object.entries(stats).map(([k, v]) => <div key={k} className="rounded-lg border p-3">
       <span className="text-xs text-zinc-500 capitalize">{k}</span><p className="text-xl font-semibold tabular-nums">{v.toLocaleString()}</p>
     </div>)}</div>
@@ -203,6 +210,7 @@ export function TextTool() {
     <div className="flex gap-2"><CopyButton text={text} /><Button size="sm" variant="ghost" disabled={previous === null}
       onClick={() => { if (previous !== null) { setText(previous); setPrevious(null) } }}>Undo transform</Button>
       <Button size="sm" variant="ghost" onClick={() => { setPrevious(text); setText("") }}>Clear</Button></div>
+    </>}
   </div>
 }
 

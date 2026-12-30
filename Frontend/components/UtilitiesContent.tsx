@@ -1,23 +1,38 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { ArrowLeft, FileCode2, FileText, Languages, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
+import { ArrowLeft, Binary, Braces, Code2, FileCode2, FileText, Languages, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { DOCUMENT_API, type DocumentCapabilities } from "@/lib/utilities-documents"
 import { PdfTool, OcrTool } from "./utilities/DocumentTools"
 import { MarkdownTool, TextTool, ConverterTool, TranslatorTool } from "./utilities/TextTools"
+import DeveloperTool from "./utilities/DeveloperTool"
+import { DEVELOPER_TOOLS, type DeveloperId, type DeveloperKind } from "@/lib/developer-tools"
 
-type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate"
-type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string }
+type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | `dev-${DeveloperId}`
+type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer"; kind?: DeveloperKind }
+const DEV_ICONS: Record<DeveloperKind, LucideIcon> = {
+  encoding: Binary, transform: TextCursorInput, cipher: Code2, format: Braces,
+  inspect: Search, compare: FileCode2, generate: Wrench, http: Code2,
+}
+const DEV_GROUPS: [DeveloperKind, string][] = [
+  ["encoding", "Encoders and decoders"], ["transform", "Text transforms"], ["cipher", "Ciphers"],
+  ["format", "Formatters"], ["inspect", "Inspection and testing"], ["compare", "Diff tools"],
+  ["generate", "Generators"], ["http", "HTTP"],
+]
 const TOOLS: Tool[] = [
+  { id: "text", name: "Text toolkit", description: "Count, clean, transform and compare text.", icon: TextCursorInput, color: "text-emerald-500 bg-emerald-500/10" },
   { id: "markdown", name: "Markdown editor", description: "Write with live preview, import and export documents.", icon: FileCode2, color: "text-sky-500 bg-sky-500/10" },
   { id: "pdf", name: "PDF tools", description: "Merge, split, extract, reorder, rotate and read PDF text.", icon: FileText, color: "text-rose-500 bg-rose-500/10" },
   { id: "ocr", name: "OCR", description: "Extract text from images and scanned PDF pages.", icon: ScanText, color: "text-amber-500 bg-amber-500/10" },
-  { id: "text", name: "Text toolkit", description: "Count, clean, sort and transform text.", icon: TextCursorInput, color: "text-emerald-500 bg-emerald-500/10" },
   { id: "convert", name: "Document converter", description: "Convert between plain text, Markdown and HTML.", icon: FileCode2, color: "text-violet-500 bg-violet-500/10" },
   { id: "translate", name: "Offline translator", description: "Translate text using the server’s installed Argos models.", icon: Languages, color: "text-indigo-500 bg-indigo-500/10" },
+  ...DEVELOPER_TOOLS.map((t): Tool => ({
+    id: `dev-${t.id}`, name: t.name, description: t.description, icon: DEV_ICONS[t.kind],
+    color: "text-cyan-500 bg-cyan-500/10", category: "developer", kind: t.kind,
+  })),
 ]
 const PREFS = "rkhs-utilities-documents"
 
@@ -67,7 +82,7 @@ export default function UtilitiesContent() {
     {tool ? <>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" onClick={() => setActive(null)}><ArrowLeft /> Utilities</Button>
-        <span className="text-sm text-zinc-500">Text &amp; Documents</span>
+        <span className="text-sm text-zinc-500">{tool.category === "developer" ? "Developer Tools" : "Text & Documents"}</span>
       </div>
       <div className="flex items-center gap-3">
         <div className={cn("rounded-xl p-3", tool.color)}><tool.icon className="size-6" /></div>
@@ -82,6 +97,7 @@ export default function UtilitiesContent() {
       {active === "text" && <TextTool />}
       {active === "convert" && <ConverterTool />}
       {active === "translate" && <TranslatorTool />}
+      {active && active.startsWith("dev-") && <DeveloperTool key={active} id={active.slice(4) as DeveloperId} />}
     </> : <>
       <div className="space-y-2">
         <div className="flex items-center gap-3"><div className="rounded-xl bg-zinc-900 p-3 text-white dark:bg-zinc-100 dark:text-zinc-900"><Wrench className="size-6" /></div>
@@ -89,17 +105,25 @@ export default function UtilitiesContent() {
         </div>
       </div>
       <section className="space-y-4">
-        <div><h2 className="text-xl font-semibold">Text &amp; Documents</h2><p className="text-sm text-zinc-500">Write, convert and work with documents.</p></div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-48 flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-500" />
-            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search document tools…" className="pl-9" /></div>
+            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search utilities…" className="pl-9" /></div>
           <div className="flex rounded-lg border p-1">
             {(["all", "favorites", "recent"] as const).map((v) => <Button key={v} size="sm" variant={view === v ? "secondary" : "ghost"}
               onClick={() => setView(v)} className="capitalize">{v}</Button>)}
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {visible.map((t) => <div key={t.id} className="relative rounded-xl border bg-white dark:bg-zinc-900 transition-colors hover:border-zinc-400">
+        {([false, true] as const).map((developer) => {
+          const group = visible.filter((t) => (t.category === "developer") === developer)
+          return group.length > 0 && <div key={String(developer)} className="space-y-3">
+          <div><h2 className="text-xl font-semibold">{developer ? "Developer Tools" : "Text & Documents"}</h2>
+            <p className="text-sm text-zinc-500">{developer ? "Encode, format, inspect and test data." : "Write, convert and work with documents."}</p></div>
+          {(developer ? DEV_GROUPS.map(([kind, label]) => ({ label, tools: group.filter((t) => t.kind === kind) }))
+            : [{ label: "", tools: group }]).filter((part) => part.tools.length > 0).map((part) =>
+          <div key={part.label} className="space-y-2">
+          {part.label && <h3 className="text-sm font-semibold text-zinc-500">{part.label}</h3>}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {part.tools.map((t) => <div key={t.id} className="relative rounded-xl border bg-white dark:bg-zinc-900 transition-colors hover:border-zinc-400">
             <button className="w-full h-full rounded-xl p-5 text-left space-y-3 focus-visible:outline-2" onClick={() => openTool(t.id)}>
               <div className={cn("inline-flex rounded-lg p-2.5", t.color)}><t.icon className="size-5" /></div>
               <div><h3 className="font-semibold">{t.name}</h3><p className="mt-1 text-sm text-zinc-500">{t.description}</p></div>
@@ -109,7 +133,9 @@ export default function UtilitiesContent() {
               <Star className={cn(favorites.includes(t.id) && "fill-amber-400 text-amber-400")} />
             </Button>
           </div>)}
-        </div>
+          </div></div>)}
+          </div>
+        })}
         {!visible.length && <p className="rounded-lg border border-dashed p-6 text-sm text-zinc-500">No tools here yet. Try another view or search.</p>}
       </section>
     </>}
