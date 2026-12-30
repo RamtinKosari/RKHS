@@ -50,7 +50,7 @@ interface SeasonDraft {
   episodes: EpisodeDraft[]
 }
 
-export interface SeriesUploadDialogProps {
+export interface MediaUploadDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Category folders that already exist in the library. */
@@ -145,14 +145,16 @@ function uploadWithProgress(
   })
 }
 
-export default function SeriesUploadDialog({
+export default function MediaUploadDialog({
   open,
   onOpenChange,
   categories = [],
   onCreated,
-}: SeriesUploadDialogProps) {
+}: MediaUploadDialogProps) {
+  const [mediaType, setMediaType] = useState<"movie" | "series">("movie")
+  const [movieFile, setMovieFile] = useState<File | null>(null)
   const [title, setTitle] = useState("")
-  const [category, setCategory] = useState("Series")
+  const [category, setCategory] = useState("Movies")
   const [poster, setPoster] = useState<File | null>(null)
   const [synopsis, setSynopsis] = useState("")
   const [genres, setGenres] = useState("")
@@ -179,8 +181,10 @@ export default function SeriesUploadDialog({
     const set = new Set<string>(categories)
     set.add("Series")
     set.add("Movies")
-    return Array.from(set).sort()
-  }, [categories])
+    return Array.from(set)
+      .filter((name) => mediaType !== "movie" || !["series", "tv", "tvshows", "tv-shows"].includes(name.toLowerCase()))
+      .sort()
+  }, [categories, mediaType])
 
   const episodeCount = useMemo(
     () => seasons.reduce((sum, s) => sum + s.episodes.length, 0),
@@ -188,8 +192,10 @@ export default function SeriesUploadDialog({
   )
 
   const reset = useCallback(() => {
+    setMediaType("movie")
+    setMovieFile(null)
     setTitle("")
-    setCategory("Series")
+    setCategory("Movies")
     setPoster(null)
     setSynopsis("")
     setGenres("")
@@ -344,15 +350,50 @@ export default function SeriesUploadDialog({
 
   const handleUpload = useCallback(async () => {
     if (!title.trim()) {
-      setError("Give the series a title")
+      setError("Enter a title")
       return
     }
-    if (!episodeCount) {
+    if (mediaType === "movie" && !movieFile) {
+      setError("Choose a movie file")
+      return
+    }
+    if (mediaType === "series" && !episodeCount) {
       setError("Add at least one episode file")
       return
     }
     setError(null)
     setBusy(true)
+
+    if (mediaType === "movie" && movieFile) {
+      try {
+        const fd = new FormData()
+        fd.set("title", title.trim())
+        fd.set("category", category)
+        fd.set("file", movieFile, movieFile.name)
+        fd.set("metadata", JSON.stringify({
+          synopsis: synopsis.trim(), genres: splitList(genres), rating: rating.trim(),
+          cast: splitList(cast), creator: creator.trim(), trailer: trailer.trim(),
+        }))
+        if (poster) fd.set("poster", poster, poster.name)
+        setProgress({ pct: 0, done: 0, total: 1, label: movieFile.name })
+        const result = await uploadWithProgress(
+          apiUrl("/api/cinema/movies", { absolute: true }), fd,
+          (pct) => setProgress({ pct: pct * 100, done: 0, total: 1, label: movieFile.name })
+        )
+        if (!result.ok) {
+          throw new Error(typeof result.data.error === "string" ? result.data.error : `Upload failed (${result.status})`)
+        }
+        onCreated?.(typeof result.data.mediaId === "string" ? result.data.mediaId : "")
+        onOpenChange(false)
+        window.setTimeout(reset, 200)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Upload failed")
+        setProgress(null)
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
 
     const total = episodeCount
     let done = 0
@@ -438,6 +479,8 @@ export default function SeriesUploadDialog({
     }
   }, [
     title,
+    mediaType,
+    movieFile,
     category,
     seasons,
     episodeCount,
@@ -464,14 +507,26 @@ export default function SeriesUploadDialog({
     >
       <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Add a series</DialogTitle>
+          <DialogTitle>Add media</DialogTitle>
           <DialogDescription>
-            The folder layout is created for you. Episodes are stored as
-            SxxEyy so the order never depends on the file names.
+            Upload a movie or a series with its seasons and episodes.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
+          <div className="flex gap-2">
+            {(["movie", "series"] as const).map((type) => (
+              <Button key={type} type="button" disabled={busy}
+                variant={mediaType === type ? "default" : "outline"}
+                onClick={() => {
+                  setMediaType(type)
+                  setCategory(type === "movie" ? "Movies" : "Series")
+                  setError(null)
+                }}>
+                {type === "movie" ? "Movie" : "Series"}
+              </Button>
+            ))}
+          </div>
           {/* Basics */}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1">
@@ -481,7 +536,7 @@ export default function SeriesUploadDialog({
               <Input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Breaking Bad"
+                placeholder={mediaType === "movie" ? "Movie title" : "Series title"}
                 disabled={busy}
               />
             </label>
@@ -523,8 +578,24 @@ export default function SeriesUploadDialog({
             {poster && <span className="truncate">{poster.name}</span>}
           </label>
 
+          {mediaType === "movie" && (
+            <label className="block space-y-2 rounded-md border p-3 text-xs">
+              <span className="font-medium">Movie file</span>
+              <input type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v,.avi"
+                disabled={busy} className="block w-full"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null
+                  setMovieFile(file && isVideoFile(file.name) ? file : null)
+                  if (file && !isVideoFile(file.name)) setError("Choose a supported video file")
+                  else setError(null)
+                  if (file && !title.trim()) setTitle(file.name.replace(/\.[^.]+$/, ""))
+                }} />
+              {movieFile && <span className="text-zinc-500">{formatSize(movieFile.size)}</span>}
+            </label>
+          )}
+
           {/* Seasons */}
-          <div className="space-y-3">
+          {mediaType === "series" && <div className="space-y-3">
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 Seasons &amp; episodes
@@ -685,7 +756,7 @@ export default function SeriesUploadDialog({
               } as unknown as React.InputHTMLAttributes<HTMLInputElement>)}
               onChange={handleFolderPick}
             />
-          </div>
+          </div>}
 
           {/* Details */}
           <details className="rounded-md border border-zinc-200 dark:border-zinc-800">
@@ -773,7 +844,7 @@ export default function SeriesUploadDialog({
             ) : (
               <>
                 <Upload className="w-3.5 h-3.5" />
-                Upload series
+                {mediaType === "movie" ? "Upload movie" : "Upload series"}
               </>
             )}
           </Button>

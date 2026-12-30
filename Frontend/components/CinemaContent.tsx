@@ -52,7 +52,7 @@ import MediaCard from "./cinema/MediaCard"
 import MediaDetail from "./cinema/MediaDetail"
 import CollectionsPanel from "./cinema/CollectionsPanel"
 import StatsPanel from "./cinema/StatsPanel"
-import SeriesUploadDialog from "./cinema/SeriesUploadDialog"
+import MediaUploadDialog from "./cinema/MediaUploadDialog"
 
 import type {
   Collection,
@@ -502,7 +502,7 @@ export default function CinemaContent() {
             className="gap-1.5"
           >
             <Upload className="w-3.5 h-3.5" />
-            Add series
+            Add media
           </Button>
           <Button
             variant="outline"
@@ -650,7 +650,7 @@ export default function CinemaContent() {
       )}
 
       {/* Series uploader */}
-      <SeriesUploadDialog
+      <MediaUploadDialog
         open={seriesDialogOpen}
         onOpenChange={setSeriesDialogOpen}
         categories={categories}

@@ -158,9 +158,14 @@ names and Plex-style filenames like
 `Pacific.Rim.2013.1080p.BluRay.10bit.8CH.x265.mkv` (year is detected
 wherever it appears in the string).
 
-### Uploading a series
+### Uploading movies and series
 
-Use the **Add series** button at the top of the Cinema tab. The dialog
+Use **Add media** in Cinema and select **Movie** or **Series**. For a movie,
+choose the video file, enter its title, and optionally add a poster and
+details. The movie is saved in its own folder under the selected category.
+The upload dialog reports progress.
+
+For a series, the dialog
 creates the folder tree for you and uploads every episode on its own
 request, so multi-gigabyte files report progress and a single failure never
 loses the whole batch.
@@ -227,69 +232,42 @@ to VTT on the fly and exposes an "English / Persian / … / Off" track menu.
 Supported codes include `en`, `fa`, `es`, `fr`, `de`, `it`, `ja`, `ko`,
 `zh`, `ar`, `ru`, `pt`, `tr` plus their three-letter variants.
 
+### MKV playback
+
+Cinema tries native Matroska playback when the browser reports support and
+the source has compatible streams. If playback fails, the player retries
+with a server stream.
+
+For H.264 video, the server packages keyframe aligned HLS segments on demand
+without re-encoding the video. Audio that needs conversion is converted to
+AAC independently. Requested segments are cached under
+`uploads/.cache/cinema/copy-hls/`. Matroska cues allow fast indexing by
+seeking through the container. Files without usable cues require a packet
+scan before the playlist is ready.
+
+Other unsupported video codecs use on-demand H.264 transcoding. This requires
+CPU time and temporary storage for the segments watched. Browser support
+depends on the device and codecs, particularly HEVC. The player does not create permanent MP4 copies.
+Transcoded HLS segments use a continuous timestamp timeline. AAC audio is
+copied when available, and other audio is converted to AAC. New segments use
+a separate cache from older playback segments.
+
 ### About MKV and HEVC
 
-The scanner probes every video with `ffprobe` at scan time and decides
-how to serve it:
-
-| Source | What happens | CPU / quality | Storage |
-|--------|--------------|---------------|---------|
-| MP4/MOV/WebM + H.264/AV1/VP9 + AAC/MP3/Opus | Served directly over HTTP Range | Zero CPU, original quality | None |
-| MKV/AVI + H.264 + decodable audio | Stream-copy remux to fragmented MP4 (`ffmpeg -c:v copy -c:a copy`) | Near-zero CPU, original quality | One transient fMP4 in `.cache/cinema/`, LRU-evicted |
-| MKV/MP4 + HEVC (x265) | Stream-copy remux to HEVC-in-MP4 | Near-zero CPU, original quality | Same managed cache |
-| VC-1, MPEG-2, DTS/TrueHD audio, etc. | Full H.264/AAC HLS transcode | High CPU, re-encoded | Transient HLS window in `.cache/cinema/`, LRU-evicted |
-
-The key change: **the backend no longer confuses container (MKV) with
-codec (H.264 vs HEVC)**. An MKV that contains H.264 + AAC is remuxed,
-not re-encoded, so a 2 GB movie starts in seconds instead of hours and
-never creates a permanent duplicate next to the source.
-
-All remux / transcode outputs live under `uploads/.cache/cinema/` and
+Automatic segment outputs live under `uploads/.cache/cinema/` and
 are keyed by source path + mtime + size. The cache is LRU-evicted with a
 50 GB default cap; old or unused entries are reclaimed automatically, so
 disk usage stays bounded. You can safely delete the whole `.cache/cinema/`
 folder at any time — it will be rebuilt on demand.
 
-HEVC-in-MP4 playback depends on the browser: modern Chrome (147+) and
-Safari can decode it; Firefox usually cannot unless hardware decode is
-available. If the browser fails to play a remuxed HEVC file, the player
-offers a **Download file** fallback so you can open it in VLC, IINA, or
-MPV. You can also force a full H.264 transcode via the legacy
-`POST /api/cinema/transcode/<id>?file=...&force=1` endpoint.
-
-### One-click MKV → MP4 conversion
-
-For files where remuxing still isn't enough (10-bit HEVC, weird audio,
-or you simply want zero CPU on every playback), open the media in the
-detail modal and click **Convert** in the **Compatibility** section.
-
-The backend picks the fastest viable path:
-
-| Source | Mode | Speed |
-|--------|------|-------|
-| H.264 / VP9 / AV1 + AAC / MP3 / Opus | Stream-copy remux (`-c copy`) | Near-instant (just repacks the container) |
-| 10-bit HEVC / unsupported video | Hardware H.264 (`h264_nvenc` / `h264_vaapi` / `h264_qsv` / `h264_videotoolbox`) | Real-time or faster |
-| No GPU available | `libx264 -preset veryfast` software | A few minutes for a 2 h movie |
-
-The output is written next to the source as `<basename>.mp4` (e.g.
-`Pacific.Rim.2013.mkv` → `Pacific.Rim.2013.mp4`). It is **persistent**,
-not part of the LRU cache, so the player serves it directly over Range
-on every subsequent play. The scanner automatically picks the MP4 over
-the MKV when both exist (and keeps the media id stable so ratings and
-progress carry over).
-
-Use the trash icon next to a finished conversion to remove the MP4
-without touching the original.
-
-Use `GET /api/cinema/health` to verify that `ffmpeg` and `ffprobe` are
-available.
+HEVC decoding depends on browser and hardware support. When native playback
+fails, Cinema can transcode the requested segments to H.264 for playback.
 
 ### What you can do in the UI
 
 - **Library, Continue Watching, Watchlist, Watching, Completed, Favorites**
   sections, each with their own counter
-- **Add series** — upload a show with its seasons and episodes straight
-  from the UI (progress per file, folders detected automatically)
+- **Add media** — upload movies or series with seasons and episodes
 - **Grid / list** view toggle, full-text search, and a sort selector
   (recently watched, title, year, your rating, runtime, recently added)
 - **Type & folder chips** so you can scope to Movies / Series / Animation
@@ -343,6 +321,7 @@ available.
 | POST   | `/art/<id>` (multipart, `kind`, `file`) | Upload poster/backdrop image            |
 | DELETE | `/art/<id>?kind=poster\|backdrop` | Remove poster/backdrop                       |
 | POST   | `/series` (multipart, `title`, `category`, `seasons`, `metadata`, `poster`) | Create a series folder + season folders |
+| POST   | `/movies` (multipart, `title`, `category`, `file`, `metadata`, `poster`) | Upload a movie |
 | POST   | `/series/episodes` (multipart, `path`, `season`, `number`, `title`, `file`) | Add an episode to a season        |
 | POST   | `/series/episodes/meta` (multipart, `path`, `season`, `number`, `title`) | Rename an episode          |
 | DELETE | `/series/episodes` (`path`, `season`, `number`) | Delete an episode file                    |
@@ -355,10 +334,6 @@ available.
 | GET    | `/health`                         | `ffmpeg` / `ffprobe` availability            |
 | GET    | `/transcode/<id>?file=…`          | Current transcode status + HLS progress      |
 | POST   | `/transcode/<id>?file=…&force=1`  | Start a transcode (returns ready / queued)   |
-| GET    | `/convert/<id>?file=…`            | Current MKV→MP4 job status + mode / size     |
-| POST   | `/convert/<id>?file=…&force=1`    | Kick off a persistent MKV→MP4 conversion     |
-| DELETE | `/convert/<id>?file=…`            | Remove the converted sibling MP4              |
-| DELETE | `/convert/<id>?file=…&cancel=1`   | Cancel an in-flight job + remove partial out  |
 
 ## Personal Bookshelf
 

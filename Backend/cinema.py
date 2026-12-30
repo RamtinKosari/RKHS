@@ -10,7 +10,6 @@ subtitle conversion for HTML5 <track> playback.
 import os
 import re
 import json
-import sys
 import time
 import hashlib
 import mimetypes
@@ -19,6 +18,9 @@ import logging
 import shutil
 import subprocess
 import threading
+import io
+import tempfile
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
@@ -43,9 +45,9 @@ _SUBTITLE_EXTS = ("srt", "vtt")
 _SCREENSHOT_MAX_PER_MEDIA = 6
 _HLS_DIR_EXT = ".hls"
 _HLS_PLAYLIST_NAME = "index.m3u8"
-_HLS_INIT_NAME = "init.mp4"
-_HLS_SEGMENT_PATTERN = "seg-%05d.m4s"
+_HLS_SEGMENT_PATTERN = "seg-%05d.ts"
 _HLS_SEGMENT_TIME = 4  # seconds per HLS segment
+_HLS_CACHE_VERSION = "hls-ts-v2"
 # Managed cache for remuxed MP4s and live HLS transcodes. Lives under the
 # upload folder so it can be size-capped and LRU-evicted independently of
 # the source library. Nothing in here is precious: stale entries are reclaimed
@@ -58,6 +60,12 @@ _CACHE_LOCK = threading.Lock()
 # one ffmpeg transcode instead of racing to write the same tmp file.
 _SEGMENT_INFLIGHT_LOCKS: dict[str, threading.Lock] = {}
 _SEGMENT_INFLIGHT_LOCK = threading.Lock()
+# Keep a small amount of HLS lookahead without starting a full conversion.
+_PREFETCH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cinema-prefetch")
+_PREFETCH_LOCK = threading.Lock()
+_PREFETCH_PENDING: set[tuple[str, str, int]] = set()
+_PREFETCH_POSITION: dict[tuple[str, str], int] = {}
+_PREFETCH_LIMIT = 2
 # Cached keyframe timestamps per source. Probing is one-time per source
 # and lets us seek each on-demand segment to an exact keyframe boundary.
 _KEYFRAME_CACHE: dict[str, list[float]] = {}
@@ -68,15 +76,6 @@ _IGNORED_BASENAMES = {".ds_store", "thumbs.db"}
 _remux_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cinema-remux")
 _remux_jobs: dict[str, dict] = {}
 _remux_lock = __import__("threading").Lock()
-# Persistent MKV→MP4 conversion jobs. The output is a sibling ``.mp4`` next
-# to the source so the scanner picks it up after the next refresh. Hardware
-# acceleration is detected at module load (NVIDIA NVENC → VA-API → QSV →
-# VideoToolbox → libx264 software).
-_convert_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cinema-convert")
-_convert_jobs: dict[str, dict] = {}
-_convert_lock = __import__("threading").Lock()
-_HW_ENCODER: str | None = None
-_HW_ENCODER_CHECKED = False
 # Serialises the (write-tmp, os.replace) pair in StateStore._save() so
 # concurrent Flask threads can't clobber each other's tmp file.
 _STATE_SAVE_LOCK = threading.Lock()
@@ -384,71 +383,16 @@ def _probe_tools() -> tuple[bool, bool]:
     return _ffmpeg_available, _ffprobe_available
 
 
-def _detect_hw_encoder() -> str | None:
-    """Return the best available H.264 hardware encoder, or ``None``.
-
-    ffmpeg lists every encoder compiled into the binary even when no GPU is
-    attached, so we additionally probe for the device entry / driver that
-    backs each one. The result is cached at module scope so we don't spawn
-    extra subprocesses on every convert request.
-    """
-    global _HW_ENCODER, _HW_ENCODER_CHECKED
-    if _HW_ENCODER_CHECKED:
-        return _HW_ENCODER
-    _HW_ENCODER_CHECKED = True
-    if not _ffmpeg_available:
-        _HW_ENCODER = None
-        return None
-    candidates: list[tuple[str, bool]] = []
-
-    def _enc_listed(name: str) -> bool:
-        try:
-            r = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-encoders"],
-                capture_output=True, text=True, timeout=10,
-            )
-            # Look for the encoder as its own token (preceded by a space or
-            # the start of a line, followed by whitespace).
-            return (
-                f" {name} " in r.stdout
-                or f"\n{name} " in r.stdout
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-
-    def _has_vaapi_device() -> bool:
-        # Modern Linux exposes one render node per GPU.
-        try:
-            return any(
-                os.path.exists(f"/dev/dri/renderD{i}") for i in range(128)
-            )
-        except OSError:
-            return False
-
-    def _has_nvidia() -> bool:
-        # Either the proprietary driver nodes are present, or ``nvidia-smi``
-        # is on PATH and answers. ``nvidia-smi`` alone is the most reliable.
-        if os.path.exists("/dev/nvidia0"):
-            return True
-        return shutil.which("nvidia-smi") is not None
-
-    if _has_nvidia() and _enc_listed("h264_nvenc"):
-        candidates.append(("h264_nvenc", True))
-    if _has_vaapi_device() and _enc_listed("h264_vaapi"):
-        candidates.append(("h264_vaapi", True))
-    if _has_vaapi_device() and _enc_listed("h264_qsv"):
-        candidates.append(("h264_qsv", True))
-    if sys.platform == "darwin" and _enc_listed("h264_videotoolbox"):
-        candidates.append(("h264_videotoolbox", True))
-
-    for name, _ in candidates:
-        _HW_ENCODER = name
-        return name
-    _HW_ENCODER = None
-    return None
-
-
 def _probe_video(path: str) -> dict:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return {}
+    return dict(_probe_video_cached(path, stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=2048)
+def _probe_video_cached(path: str, mtime_ns: int, size: int) -> dict:
     """Probe the first video and first audio stream of ``path``.
 
     Returns codec, pixel format, container format and a playback strategy
@@ -610,6 +554,8 @@ def _playback_strategy(path: str, video_codec: str | None, pix_fmt: str | None, 
     # back to a full transcode.
     if video_codec == "hevc" and audio_ok and not (pix_fmt or "").endswith("10le"):
         return "remux-hevc"
+    if video_codec == "h264" and video_ok and (not container_ok or not audio_ok):
+        return "copy-hls"
     if video_ok and audio_ok and not container_ok:
         return "remux"
     return "transcode"
@@ -647,7 +593,7 @@ class CacheManager:
     def hls_dir(self, source: str) -> tuple[str, str]:
         """Return (cache_hash, absolute_dir) for the HLS transcode of ``source``."""
         key = self._source_fingerprint(source)
-        return key, os.path.join(self.root, "hls", key)
+        return key, os.path.join(self.root, _HLS_CACHE_VERSION, key)
 
     def metadata_path(self, source: str) -> str:
         """Sidecar JSON that records source path/mtime/size for validation."""
@@ -740,6 +686,7 @@ class CacheManager:
                 os.path.join(self.root, f"{key}.mp4"),
                 os.path.join(self.root, f"{key}.json"),
                 os.path.join(self.root, "hls", key),
+                os.path.join(self.root, _HLS_CACHE_VERSION, key),
             ]:
                 try:
                     if os.path.isdir(path):
@@ -935,66 +882,218 @@ def _segment_time_range(index: int, duration: float | None) -> tuple[float, floa
     return start, end
 
 
+def _ebml_header(stream, allow_unknown=False):
+    """Read an EBML element ID and size, leaving the stream at its payload."""
+    first = stream.read(1)
+    if not first or first[0] == 0:
+        raise ValueError("Invalid EBML header")
+    id_len = 9 - first[0].bit_length()
+    raw_id = first + stream.read(id_len - 1)
+    first_size = stream.read(1)
+    if len(raw_id) != id_len or not first_size or first_size[0] == 0:
+        raise ValueError("Invalid EBML size")
+    size_len = 9 - first_size[0].bit_length()
+    raw_size = first_size + stream.read(size_len - 1)
+    if len(raw_size) != size_len:
+        raise ValueError("Truncated EBML size")
+    size = int.from_bytes(raw_size, "big") & ((1 << (7 * size_len)) - 1)
+    if size == (1 << (7 * size_len)) - 1:
+        if allow_unknown:
+            return int.from_bytes(raw_id, "big"), 0
+        raise ValueError("Unknown EBML size")
+    return int.from_bytes(raw_id, "big"), size
+
+
+def _ebml_children(data):
+    stream = io.BytesIO(data)
+    while stream.tell() < len(data):
+        ident, size = _ebml_header(stream)
+        if size > len(data) - stream.tell():
+            raise ValueError("Truncated EBML element")
+        yield ident, stream.read(size)
+
+
+def _matroska_cue_times(source: str) -> list[float]:
+    """Read Matroska video cues by skipping clusters with file seeks.
+
+    Files without usable cues fall back to the packet indexer.
+    """
+    scale = 1_000_000
+    video_track = None
+    cues = None
+    with open(source, "rb") as stream:
+        total = os.fstat(stream.fileno()).st_size
+        ident, size = _ebml_header(stream)
+        if ident != 0x1A45DFA3:
+            return []
+        stream.seek(size, 1)
+        ident, _ = _ebml_header(stream, allow_unknown=True)
+        if ident != 0x18538067:
+            return []
+        while stream.tell() < total:
+            ident, size = _ebml_header(stream)
+            end = stream.tell() + size
+            if end > total:
+                return []
+            if ident in (0x1549A966, 0x1654AE6B, 0x1C53BB6B):
+                if size > 64 * 1024 * 1024:
+                    return []
+                data = stream.read(size)
+                if ident == 0x1549A966:
+                    for child, value in _ebml_children(data):
+                        if child == 0x2AD7B1:
+                            scale = int.from_bytes(value, "big")
+                elif ident == 0x1654AE6B:
+                    for child, value in _ebml_children(data):
+                        if child == 0xAE:
+                            fields = dict(_ebml_children(value))
+                            if int.from_bytes(fields.get(0x83, b""), "big") == 1:
+                                video_track = int.from_bytes(fields.get(0xD7, b""), "big")
+                else:
+                    cues = data
+            stream.seek(end)
+            if cues is not None and video_track is not None:
+                break
+    if cues is None or video_track is None:
+        return []
+    times = []
+    for ident, data in _ebml_children(cues):
+        if ident != 0xBB:
+            continue
+        timestamp = None
+        tracks = []
+        for child, value in _ebml_children(data):
+            if child == 0xB3:
+                timestamp = int.from_bytes(value, "big")
+            elif child == 0xB7:
+                fields = dict(_ebml_children(value))
+                tracks.append(int.from_bytes(fields.get(0xF7, b""), "big"))
+        if timestamp is not None and video_track in tracks:
+            times.append(timestamp * scale / 1_000_000_000)
+    return sorted(set(times))
+
+
+@lru_cache(maxsize=32)
+def _copy_segment_boundaries(source: str, mtime_ns: int, size: int, duration: float) -> tuple[float, ...]:
+    """Index H.264 keyframes without decoding video. Cache by source version.
+
+    Stream ffprobe output to avoid retaining every packet of a large movie.
+    Boundaries follow keyframes so each segment can be played independently.
+    """
+    points = [0.0]
+    if source.lower().endswith(".mkv"):
+        try:
+            cues = _matroska_cue_times(source)
+        except (OSError, ValueError):
+            cues = []
+        if cues and cues[-1] >= duration - 30:
+            for timestamp in cues:
+                if timestamp < duration and timestamp - points[-1] >= _HLS_SEGMENT_TIME:
+                    points.append(timestamp)
+            points.append(duration)
+            return tuple(points)
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
+           "-show_packets", "-show_entries", "packet=pts_time,flags",
+           "-of", "csv=p=0", source]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True) as proc:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            parts = line.strip().split(",")
+            if len(parts) < 2 or "K" not in parts[1]:
+                continue
+            try:
+                timestamp = float(parts[0])
+            except ValueError:
+                continue
+            if timestamp < duration and timestamp - points[-1] >= _HLS_SEGMENT_TIME:
+                points.append(timestamp)
+        if proc.wait() != 0:
+            raise RuntimeError("Unable to index video keyframes")
+    points.append(duration)
+    return tuple(points)
+
+
+def _copy_boundaries(source: str) -> tuple[float, ...]:
+    stat = os.stat(source)
+    duration = _probe_video(source).get("duration")
+    if not duration or duration <= 0:
+        raise ValueError("Video duration unavailable")
+    return _copy_segment_boundaries(source, stat.st_mtime_ns, stat.st_size, duration)
+
+
+def _copy_hls_segment(source: str, index: int, cache: CacheManager) -> str | None:
+    """Package one keyframe aligned segment. Copy video and convert audio only
+    when needed. No complete movie copy is created.
+    """
+    points = _copy_boundaries(source)
+    if index < 0 or index >= len(points) - 1:
+        return None
+    key, _ = cache.hls_dir(source)
+    folder = os.path.join(cache.root, "copy-hls", key)
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, f"seg-{index:05d}.ts")
+    lock_key = f"copy:{key}:{index}"
+    with _SEGMENT_INFLIGHT_LOCK:
+        lock = _SEGMENT_INFLIGHT_LOCKS.setdefault(lock_key, threading.Lock())
+    with lock:
+        if os.path.isfile(dest) and os.path.getsize(dest):
+            cache.touch(dest)
+            return dest
+        start, end = points[index:index + 2]
+        audio = _probe_audio(source).get("codec")
+        # AAC is broadly supported in HLS. Other audio can be converted
+        # independently while preserving the original video bitstream.
+        cmd = ["ffmpeg", "-v", "error", "-y", "-ss", str(start), "-i", source,
+               "-t", str(end - start), "-map", "0:v:0", "-map", "0:a:0?",
+               "-c:v", "copy", "-c:a", "copy" if audio == "aac" else "aac"]
+        # Input seeking can land on an earlier keyframe. Drop preroll by
+        # presentation timestamp while retaining the target keyframe and its
+        # decode timestamps (which may be negative for B frames).
+        drop = f"noise=drop='lt(pts*tb,-0.001)+gte(pts*tb,{end - start:.6f})'"
+        cmd.extend(["-bsf:v", drop])
+        if audio == "aac":
+            cmd.extend(["-bsf:a", drop])
+        if audio != "aac":
+            cmd.extend(["-ac", "2", "-b:a", "128k"])
+        cmd.extend(["-avoid_negative_ts", "disabled", "-mpegts_copyts", "1", "-muxdelay", "0",
+                    "-output_ts_offset", str(start), "-f", "mpegts", dest + ".tmp"])
+        _protect_cache_path(dest)
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           timeout=180, check=True)
+            os.replace(dest + ".tmp", dest)
+            cache.evict_if_needed(protected={dest})
+            return dest
+        except (OSError, subprocess.SubprocessError) as exc:
+            logging.getLogger(__name__).warning("Segment packaging failed: %s", exc)
+            try:
+                os.remove(dest + ".tmp")
+            except OSError:
+                pass
+            return None
+        finally:
+            _unprotect_cache_path(dest)
+
+
 def _hls_paths(source: str, cache: CacheManager):
-    """Return (hls_dir, playlist_path, init_path)."""
+    """Return the HLS directory and virtual playlist path."""
     _, hls = cache.hls_dir(source)
-    return hls, os.path.join(hls, _HLS_PLAYLIST_NAME), os.path.join(hls, _HLS_INIT_NAME)
+    return hls, os.path.join(hls, _HLS_PLAYLIST_NAME)
 
 
 def _hls_segment_path(source: str, index: int, cache: CacheManager) -> str:
-    hls, _, _ = _hls_paths(source, cache)
+    hls, _ = _hls_paths(source, cache)
     return os.path.join(hls, _HLS_SEGMENT_PATTERN % index)
-
-
-def _generate_hls_init(source: str, cache: CacheManager) -> str | None:
-    """Generate the fMP4 init segment (moov) for the HLS transcode.
-
-    This only needs to be done once per source; it contains codec headers but
-    no media samples.
-    """
-    hls, _, init_path = _hls_paths(source, cache)
-    os.makedirs(hls, exist_ok=True)
-    if os.path.isfile(init_path) and os.path.getsize(init_path) > 0:
-        return init_path
-    tmp_path = init_path + ".tmp"
-    _protect_cache_path(init_path)
-    try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-i", source,
-                "-map", "0:v:0", "-map", "0:a?",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-                "-t", "0",
-                "-f", "mp4",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                tmp_path,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=60,
-            check=True,
-        )
-        if os.path.isfile(tmp_path):
-            os.replace(tmp_path, init_path)
-        return init_path
-    except (OSError, subprocess.SubprocessError) as exc:
-        logging.getLogger(__name__).warning(f"HLS init generation failed for {source}: {exc}")
-        return None
-    finally:
-        _unprotect_cache_path(init_path)
 
 
 def _transcode_hls_segment(source: str, index: int, cache: CacheManager) -> str | None:
     """Transcode a single 4-second HLS segment on demand.
 
-    To keep audio/video in sync when the player seeks to an arbitrary segment,
-    we decode from the previous keyframe (fast seek) and then trim forward to
-    the exact segment start (accurate seek). The output timestamps are reset
-    to zero so the segment lines up with the #EXTINF declarations.
+    Each segment uses timestamps on the same timeline. The offset of one
+    second leaves room for encoder delay at the beginning of the stream.
     """
-    hls, _, _ = _hls_paths(source, cache)
+    hls, _ = _hls_paths(source, cache)
     os.makedirs(hls, exist_ok=True)
     seg_path = _hls_segment_path(source, index, cache)
     if os.path.isfile(seg_path) and os.path.getsize(seg_path) > 0:
@@ -1018,12 +1117,8 @@ def _transcode_hls_segment(source: str, index: int, cache: CacheManager) -> str 
         if duration is not None and start >= duration:
             return None
 
-        # Fast seek to the keyframe before the segment start, then decode
-        # forward the remaining fraction so the output begins exactly at
-        # ``start``. This keeps segment boundaries frame-perfect.
-        prev_kf = _previous_keyframe(source, start)
-        seek_before = max(0.0, prev_kf)
-        seek_after = start - seek_before
+        # FFmpeg seeks to the preceding keyframe and decodes forward to
+        # the requested position when encoding.
         segment_duration = end - start
 
         tmp_path = seg_path + ".tmp"
@@ -1031,22 +1126,29 @@ def _transcode_hls_segment(source: str, index: int, cache: CacheManager) -> str 
         try:
             cmd = [
                 "ffmpeg", "-y",
-                "-ss", str(seek_before),
+                "-ss", str(start),
                 "-i", source,
             ]
-            if seek_after > 0.001:
-                cmd.extend(["-ss", str(seek_after)])
             cmd.extend([
                 "-t", str(segment_duration),
-                "-map", "0:v:0", "-map", "0:a?",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p",
                 "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-                "-avoid_negative_ts", "make_zero",
-                "-fflags", "+genpts",
-                "-f", "mp4",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                tmp_path,
+            ])
+            audio_codec = meta.get("audioCodec")
+            if audio_codec == "aac":
+                # Input seeking can include audio preroll. Keep only packets
+                # belonging to this interval, retaining their timestamps.
+                drop = f"noise=drop='lt(pts*tb,-0.000001)+gte(pts*tb,{segment_duration:.6f})'"
+                cmd.extend(["-c:a", "copy", "-bsf:a", drop])
+            elif audio_codec:
+                cmd.extend(["-c:a", "aac", "-ac", "2", "-b:a", "128k",
+                            "-af", "aresample=async=1:first_pts=0"])
+            else:
+                cmd.append("-an")
+            cmd.extend([
+                "-output_ts_offset", str(start + 1), "-avoid_negative_ts", "disabled",
+                "-mpegts_copyts", "1", "-muxdelay", "0", "-f", "mpegts", tmp_path,
             ])
             subprocess.run(
                 cmd,
@@ -1065,6 +1167,46 @@ def _transcode_hls_segment(source: str, index: int, cache: CacheManager) -> str 
             _unprotect_cache_path(seg_path)
 
 
+def _prefetch_hls_segment(source: str, index: int, cache: CacheManager) -> None:
+    key = (cache.root, source)
+    pending = (*key, index)
+    try:
+        with _PREFETCH_LOCK:
+            # A seek or a newer request can make this work unnecessary.
+            if _PREFETCH_POSITION.get(key) != index - 1:
+                return
+        _transcode_hls_segment(source, index, cache)
+    except Exception:
+        logging.getLogger(__name__).exception("HLS prefetch failed for segment %s", index)
+    finally:
+        with _PREFETCH_LOCK:
+            _PREFETCH_PENDING.discard(pending)
+            if not any(item[:2] == key for item in _PREFETCH_PENDING):
+                _PREFETCH_POSITION.pop(key, None)
+
+
+def _queue_hls_prefetch(source: str, index: int, cache: CacheManager) -> None:
+    """Prepare one following segment while the current segment plays."""
+    count = _segment_count(_probe_video(source).get("duration"))
+    next_index = index + 1
+    key = (cache.root, source)
+    pending = (*key, next_index)
+    with _PREFETCH_LOCK:
+        _PREFETCH_POSITION[key] = index
+        if (count is None or next_index >= count or pending in _PREFETCH_PENDING
+                or len(_PREFETCH_PENDING) >= _PREFETCH_LIMIT
+                or os.path.isfile(_hls_segment_path(source, next_index, cache))):
+            if not any(item[:2] == key for item in _PREFETCH_PENDING):
+                _PREFETCH_POSITION.pop(key, None)
+            return
+        _PREFETCH_PENDING.add(pending)
+        try:
+            _PREFETCH_EXECUTOR.submit(_prefetch_hls_segment, source, next_index, cache)
+        except RuntimeError:
+            _PREFETCH_PENDING.discard(pending)
+            _PREFETCH_POSITION.pop(key, None)
+
+
 def _generate_hls_playlist(source: str, file_path: str, cache: CacheManager) -> str | None:
     """Generate a VOD playlist for the source."""
     meta = _probe_video(source)
@@ -1077,7 +1219,6 @@ def _generate_hls_playlist(source: str, file_path: str, cache: CacheManager) -> 
         "#EXTM3U",
         "#EXT-X-VERSION:6",
         f"#EXT-X-TARGETDURATION:{_HLS_SEGMENT_TIME}",
-        '#EXT-X-MAP:URI="init.mp4"',
         "#EXT-X-PLAYLIST-TYPE:VOD",
     ]
     for i in range(count):
@@ -1099,7 +1240,7 @@ def _hls_progress(playlist_path: str) -> dict:
     if not os.path.isdir(hls):
         return info
     for name in os.listdir(hls):
-        if name.endswith(".m4s") and name.startswith("seg-"):
+        if name.endswith(".ts") and name.startswith("seg-"):
             try:
                 info["bytes"] += os.path.getsize(os.path.join(hls, name))
                 info["duration"] += _HLS_SEGMENT_TIME
@@ -1109,11 +1250,8 @@ def _hls_progress(playlist_path: str) -> dict:
 
 
 def _transcode_status(source: str, cache: CacheManager, force: bool = False) -> dict:
-    """Ensure the HLS init segment exists so the player can start immediately.
-
-    The actual video segments are generated on demand by the /hls endpoint.
-    """
-    _, hls, playlist = _hls_paths(source, cache)
+    """Check availability for HLS segments generated on demand."""
+    hls, playlist = _hls_paths(source, cache)
     if force and os.path.isdir(hls):
         try:
             shutil.rmtree(hls)
@@ -1122,9 +1260,6 @@ def _transcode_status(source: str, cache: CacheManager, force: bool = False) -> 
     os.makedirs(hls, exist_ok=True)
     if not _ffmpeg_available:
         return {"status": "unavailable", "error": "ffmpeg is not installed"}
-    init = _generate_hls_init(source, cache)
-    if init is None:
-        return {"status": "error", "error": "Failed to generate HLS init segment"}
     return {"status": "ready", "path": playlist}
 
 
@@ -1174,550 +1309,6 @@ def _file_safe_join(base: str, *parts: str) -> str | None:
     if os.path.commonpath([base_abs, candidate]) != base_abs:
         return None
     return candidate
-
-
-# ------------------------------------------------------------------ #
-# MKV → MP4 conversion (persistent, server-side)
-# ------------------------------------------------------------------ #
-#
-# Unlike the transient HLS / remux cache, conversion writes a sibling
-# ``<basename>.mp4`` next to the source so the scanner picks it up on the
-# next refresh and the player serves the file directly with zero CPU. We
-# pick the fastest viable path per source:
-#
-#   1. Stream copy  (``-c:v copy -c:a copy``) — near-instant for sources
-#      whose video + audio codecs are already browser-decodable.
-#   2. Hardware H.264 transcode (NVENC / VA-API / QSV / VideoToolbox) when
-#      stream copy is not viable. Default CRF/preset picks favour speed
-#      over size.
-#   3. libx264 software fallback with ``-preset veryfast``.
-#
-# Jobs run on a single-worker executor; one job per source at a time. The
-# output is left on disk until the user (or a future cleanup pass) deletes
-# it. The scanner already dedupes ``Movie.mkv`` against ``Movie.mp4`` so a
-# converted file automatically wins on the next scan.
-
-
-_CONVERT_OUTPUT_SUFFIX = ".mp4"
-
-
-def _convert_output_path(source: str) -> str:
-    """Sibling ``.mp4`` path for a source video file."""
-    base, _ = os.path.splitext(source)
-    return base + _CONVERT_OUTPUT_SUFFIX
-
-
-def _convert_can_stream_copy(meta: dict) -> tuple[bool, str]:
-    """Decide whether a source can be remuxed with ``-c copy``.
-
-    Returns ``(ok, reason)`` — ``reason`` is a short human label that the
-    UI can show in the conversion status badge.
-    """
-    video_codec = (meta.get("videoCodec") or "").lower()
-    pix_fmt = meta.get("pixelFormat") or ""
-    audio_codec = (meta.get("audioCodec") or "").lower()
-    if not video_codec:
-        return False, "video codec unknown"
-    if video_codec not in _BROWSER_VIDEO_CODECS and video_codec != "hevc":
-        return False, f"{video_codec} not stream-copyable"
-    # 10-bit HEVC / H.264 cannot be remuxed into a portable MP4.
-    if pix_fmt.endswith("10le"):
-        return False, "10-bit pixel format"
-    if audio_codec and audio_codec not in _BROWSER_AUDIO_CODECS:
-        return False, f"audio {audio_codec} not stream-copyable"
-    return True, "stream copy"
-
-
-def _build_convert_cmd(source: str, output: str, stream_copy: bool, hw: str | None) -> list[str]:
-    """Compose the ffmpeg argv for the chosen conversion path.
-
-    Every command ends with ``-progress pipe:2`` so the progress drain
-    thread can stream ``out_time_ms=`` / ``speed=`` / ``total_size=`` /
-    ``progress=continue|end`` updates while ffmpeg runs.
-    """
-    progress_flag = ["-progress", "pipe:2", "-nostats"]
-    if stream_copy:
-        return [
-            "ffmpeg", "-y", "-fflags", "+genpts", "-i", source,
-            "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", "copy", "-c:a", "copy",
-            "-movflags", "+faststart",
-            "-f", "mp4", output,
-            *progress_flag,
-        ]
-    common_tail = ["-movflags", "+faststart", "-f", "mp4", output, *progress_flag]
-    if hw == "h264_nvenc":
-        return [
-            "ffmpeg", "-y", "-hwaccel", "auto", "-i", source,
-            "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", "h264_nvenc", "-preset", "medium", "-rc", "vbr",
-            "-cq", "24", "-b:v", "0",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-            *common_tail,
-        ]
-    if hw == "h264_vaapi":
-        return [
-            "ffmpeg", "-y", "-hwaccel", "vaapi",
-            "-hwaccel_device", "/dev/dri/renderD128",
-            "-i", source,
-            "-map", "0:v:0", "-map", "0:a?",
-            "-vf", "format=nv12,hwupload",
-            "-c:v", "h264_vaapi", "-qp", "24",
-            "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-            *common_tail,
-        ]
-    if hw == "h264_qsv":
-        return [
-            "ffmpeg", "-y", "-hwaccel", "qsv", "-i", source,
-            "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", "h264_qsv", "-preset", "medium",
-            "-global_quality", "24",
-            "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-            *common_tail,
-        ]
-    if hw == "h264_videotoolbox":
-        return [
-            "ffmpeg", "-y", "-i", source,
-            "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", "h264_videotoolbox", "-q:v", "60",
-            "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-            *common_tail,
-        ]
-    # Software fallback. ``preset medium`` + ``crf 24`` is the libx264
-    # sweet spot — visually transparent for 1080p sources while still
-    # being 2-3x smaller than ``preset veryfast`` at the same CRF.
-    # ``-threads 0`` lets ffmpeg pick all cores.
-    return [
-        "ffmpeg", "-y", "-i", source,
-        "-map", "0:v:0", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "24",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-ac", "2", "-b:a", "128k",
-        "-threads", "0",
-        *common_tail,
-    ]
-
-
-_FFMPEG_OUT_TIME_RE = re.compile(r"^(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d{1,9}))?$")
-
-
-def _parse_ffmpeg_out_time(value: str) -> float | None:
-    """Parse ``HH:MM:SS[.fraction]`` and return microseconds.
-
-    ffmpeg prints ``out_time`` as ``HH:MM:SS.microseconds`` which is
-    unambiguous regardless of the buggy ``out_time_us`` / ``out_time_ms``
-    units that change between releases.
-    """
-    m = _FFMPEG_OUT_TIME_RE.match(value.strip())
-    if not m:
-        return None
-    hh, mm, ss, frac = m.groups()
-    try:
-        base = int(hh) * 3600 + int(mm) * 60 + int(ss)
-    except ValueError:
-        return None
-    if frac:
-        # Pad/truncate the fractional part to microseconds.
-        frac = (frac + "000000")[:6]
-        try:
-            micros = int(frac)
-        except ValueError:
-            micros = 0
-    else:
-        micros = 0
-    return float(base) * 1_000_000.0 + float(micros)
-
-
-def _parse_ffmpeg_progress_block(block: str) -> dict:
-    """Parse one ffmpeg ``-progress`` block into a small dict.
-
-    Returns any of: ``out_time_us`` (microseconds — derived from
-    ``out_time``, the unambiguous HH:MM:SS field), ``total_size``
-    (bytes), ``speed`` (float multiplier, e.g. ``1.5``), ``fps``,
-    ``bitrate`` (kbps), ``progress`` (``"continue"`` / ``"end"``).
-    Missing keys are omitted.
-    """
-    out: dict = {}
-    for raw in block.splitlines():
-        line = raw.strip()
-        if not line or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
-        if key == "out_time":
-            us = _parse_ffmpeg_out_time(value)
-            if us is not None:
-                out["out_time_us"] = us
-        elif key == "out_time_us":
-            # ffmpeg 6.x reports this in milliseconds despite the name.
-            # The ``out_time`` field above is authoritative when present.
-            try:
-                ms = float(value)
-                out["out_time_us_ms_guess"] = ms
-            except ValueError:
-                pass
-        elif key == "total_size":
-            try:
-                out["total_size"] = int(value)
-            except ValueError:
-                pass
-        elif key == "speed":
-            # e.g. "1.5x" or "N/A"
-            try:
-                out["speed"] = float(value.rstrip("x"))
-            except ValueError:
-                pass
-        elif key == "fps":
-            try:
-                out["fps"] = float(value)
-            except ValueError:
-                pass
-        elif key == "bitrate":
-            # e.g. "1234.5kbits/s"
-            num = value.replace("kbits/s", "").strip()
-            try:
-                out["bitrate_kbps"] = float(num)
-            except ValueError:
-                pass
-        elif key == "progress":
-            out["progress"] = value
-    return out
-
-
-def _run_convert(source: str, job_key: str, force: bool) -> None:
-    """Run an MKV→MP4 conversion end-to-end and report status into ``_convert_jobs``.
-
-    The output is written to a ``.tmp`` file first, then atomically renamed
-    onto the final ``.mp4`` path. On any failure the partial output is
-    cleaned up so a retry doesn't pile up disk garbage.
-
-    Progress is published to ``_convert_jobs[job_key]["progress"]`` in
-    0.5-second ticks so the UI can show a percent / ETA / speed.
-    """
-    output = _convert_output_path(source)
-    tmp_output = output + ".tmp"
-    _probe_tools()
-
-    if force and os.path.isfile(output):
-        try:
-            os.remove(output)
-        except OSError:
-            pass
-
-    if not _ffmpeg_available:
-        with _convert_lock:
-            _convert_jobs[job_key] = {"status": "unavailable", "error": "ffmpeg is not installed"}
-        return
-
-    meta = _probe_video(source)
-    duration_us = (meta.get("duration") or 0) * 1_000_000 if meta.get("duration") else None
-    stream_copy, mode_reason = _convert_can_stream_copy(meta)
-    hw = None if stream_copy else _detect_hw_encoder()
-    mode = (
-        "copy"
-        if stream_copy
-        else (f"hw:{hw}" if hw else "sw:libx264")
-    )
-
-    cmd = _build_convert_cmd(source, tmp_output, stream_copy, hw)
-    with _convert_lock:
-        _convert_jobs[job_key] = {
-            "status": "running",
-            "mode": mode,
-            "modeReason": mode_reason,
-            "output": output,
-            "duration": meta.get("duration"),
-            "startedAt": int(time.time()),
-            "progress": {
-                "percent": 0.0,
-                "outTime": 0.0,
-                "speed": None,
-                "fps": None,
-                "bitrate": None,
-                "updatedAt": int(time.time()),
-            },
-        }
-
-    # Shared progress state written by the drain thread and read by the
-    # status endpoint. Snapshot dicts are kept small so lock contention
-    # is negligible at 2 Hz polling.
-    progress_state = {
-        "out_time_us": 0.0,
-        "total_size": 0,
-        "speed": None,
-        "fps": None,
-        "bitrate_kbps": None,
-    }
-    progress_lock = threading.Lock()
-    last_publish = [0.0]
-
-    def _publish_progress(force_publish: bool = False) -> None:
-        now = time.time()
-        if not force_publish and now - last_publish[0] < 0.5:
-            return
-        last_publish[0] = now
-        with progress_lock:
-            snapshot = {
-                "out_time_us": progress_state["out_time_us"],
-                "total_size": progress_state["total_size"],
-                "speed": progress_state["speed"],
-                "fps": progress_state["fps"],
-                "bitrate_kbps": progress_state["bitrate_kbps"],
-            }
-        if duration_us and duration_us > 0:
-            percent = max(0.0, min(1.0, snapshot["out_time_us"] / duration_us))
-        else:
-            percent = 0.0
-        eta_seconds: float | None = None
-        if (
-            duration_us
-            and snapshot["out_time_us"] > 0
-            and snapshot["speed"]
-            and snapshot["speed"] > 0.01
-        ):
-            remaining_us = max(0.0, duration_us - snapshot["out_time_us"])
-            eta_seconds = remaining_us / 1_000_000.0 / snapshot["speed"]
-        with _convert_lock:
-            job = _convert_jobs.get(job_key)
-            if job and job.get("status") == "running":
-                job["progress"] = {
-                    "percent": percent,
-                    "outTime": snapshot["out_time_us"] / 1_000_000.0,
-                    "totalSize": snapshot["total_size"],
-                    "speed": snapshot["speed"],
-                    "fps": snapshot["fps"],
-                    "bitrateKbps": snapshot["bitrate_kbps"],
-                    "etaSeconds": eta_seconds,
-                    "updatedAt": int(now),
-                }
-
-    try:
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-
-        def _drain_stderr() -> None:
-            if process.stderr is None:
-                return
-            buf: list[str] = []
-            try:
-                for line in process.stderr:
-                    # ffmpeg ``-progress pipe:2`` emits one block per status
-                    # tick terminated by a ``progress=continue|end`` line.
-                    buf.append(line)
-                    if line.startswith("progress="):
-                        block = "".join(buf)
-                        buf.clear()
-                        parsed = _parse_ffmpeg_progress_block(block)
-                        with progress_lock:
-                            if "out_time_us" in parsed:
-                                progress_state["out_time_us"] = parsed["out_time_us"]
-                            if "total_size" in parsed:
-                                progress_state["total_size"] = parsed["total_size"]
-                            if "speed" in parsed:
-                                progress_state["speed"] = parsed["speed"]
-                            if "fps" in parsed:
-                                progress_state["fps"] = parsed["fps"]
-                            if "bitrate_kbps" in parsed:
-                                progress_state["bitrate_kbps"] = parsed["bitrate_kbps"]
-                        _publish_progress()
-            except (OSError, ValueError):
-                pass
-
-        drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
-        drain_thread.start()
-
-        try:
-            rc = process.wait()
-        finally:
-            drain_thread.join(timeout=2)
-            _publish_progress(force_publish=True)
-
-        if rc != 0:
-            raise RuntimeError(f"ffmpeg exited with code {rc}")
-
-        if not os.path.isfile(tmp_output) or os.path.getsize(tmp_output) == 0:
-            raise RuntimeError("ffmpeg produced an empty output file")
-
-        try:
-            os.replace(tmp_output, output)
-        except OSError as exc:
-            raise RuntimeError(f"failed to publish output: {exc}")
-
-        try:
-            size = os.path.getsize(output)
-        except OSError:
-            size = 0
-        with _convert_lock:
-            _convert_jobs[job_key] = {
-                "status": "ready",
-                "mode": mode,
-                "output": output,
-                "size": size,
-                "sizeHuman": _human_size(size),
-                "duration": meta.get("duration"),
-                "finishedAt": int(time.time()),
-                "progress": {
-                    "percent": 1.0,
-                    "outTime": (meta.get("duration") or 0),
-                    "totalSize": size,
-                    "speed": None,
-                    "fps": None,
-                    "bitrateKbps": None,
-                    "etaSeconds": 0,
-                    "updatedAt": int(time.time()),
-                },
-            }
-    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-        # Clean up the partial output so a retry can start fresh.
-        try:
-            if os.path.isfile(tmp_output):
-                os.remove(tmp_output)
-        except OSError:
-            pass
-        message = (str(exc) or "").strip().splitlines()
-        with _convert_lock:
-            _convert_jobs[job_key] = {
-                "status": "error",
-                "error": (message[-1] if message else str(exc))[:300],
-                "mode": mode,
-                "duration": meta.get("duration"),
-                "progress": {
-                    "percent": 0.0,
-                    "outTime": 0.0,
-                    "updatedAt": int(time.time()),
-                },
-            }
-
-
-def _convert_status(source: str, force: bool = False) -> dict:
-    """Inspect / kick off a conversion. Idempotent like the remux helper.
-
-    - If the sibling ``.mp4`` already exists and ``force`` is False, return
-      ``ready`` immediately (including the latest cached progress so the UI
-      can keep showing a 100 % bar until the next library refresh).
-    - If a job is already running for this source, return its current state
-      so the UI can show progress without spawning a duplicate.
-    - Otherwise queue a new job and return ``queued`` so the caller can poll.
-    """
-    _probe_tools()
-    key = source
-    output = _convert_output_path(source)
-    source_size = 0
-    try:
-        source_size = os.path.getsize(source)
-    except OSError:
-        pass
-
-    if not force and os.path.isfile(output) and os.path.getsize(output) > 0:
-        # Source is newer than the converted file → invalidate.
-        try:
-            src_mtime = os.path.getmtime(source)
-            out_mtime = os.path.getmtime(output)
-            if out_mtime >= src_mtime:
-                size = os.path.getsize(output)
-                ready = {
-                    "status": "ready",
-                    "output": output,
-                    "size": size,
-                    "sizeHuman": _human_size(size),
-                    "progress": {
-                        "percent": 1.0,
-                        "outTime": None,
-                        "totalSize": size,
-                        "speed": None,
-                        "fps": None,
-                        "bitrateKbps": None,
-                        "etaSeconds": 0,
-                        "updatedAt": int(time.time()),
-                    },
-                }
-                # Carry forward the last running progress (mode, fps, etc.).
-                with _convert_lock:
-                    cached = _convert_jobs.get(key) or {}
-                for keep in ("mode", "modeReason", "duration"):
-                    if keep in cached and keep not in ready:
-                        ready[keep] = cached[keep]
-                return ready
-        except OSError:
-            pass
-
-    if force and os.path.isfile(output):
-        try:
-            os.remove(output)
-        except OSError:
-            pass
-
-    with _convert_lock:
-        existing = _convert_jobs.get(key)
-    if existing and existing.get("status") in ("queued", "running"):
-        return existing
-
-    if not _ffmpeg_available:
-        return {"status": "unavailable", "error": "ffmpeg is not installed"}
-
-    with _convert_lock:
-        _convert_jobs[key] = {
-            "status": "queued",
-            "sourceSize": source_size,
-            "progress": {
-                "percent": 0.0,
-                "outTime": 0.0,
-                "speed": None,
-                "fps": None,
-                "bitrateKbps": None,
-                "etaSeconds": None,
-                "updatedAt": int(time.time()),
-            },
-        }
-    _convert_executor.submit(_run_convert, source, key, False)
-    return _convert_jobs[key]
-
-
-def _convert_cancel(source: str) -> dict:
-    """Best-effort cancel. Removes the job entry and any partial output.
-
-    The executor's running ffmpeg process is NOT killed (we don't track the
-    Popen in the job dict). Its output goes to ``.tmp`` and gets cleaned
-    up at the end of the run, so leaving it alone is safe.
-    """
-    output = _convert_output_path(source)
-    tmp_output = output + ".tmp"
-    with _convert_lock:
-        job = _convert_jobs.pop(source, None)
-        # Replace with a cancelled marker so a subsequent poll sees a
-        # terminal state.
-        _convert_jobs[source] = {"status": "cancelled", "output": output}
-    try:
-        if os.path.isfile(tmp_output):
-            os.remove(tmp_output)
-    except OSError:
-        pass
-    try:
-        if os.path.isfile(output):
-            os.remove(output)
-    except OSError:
-        pass
-    return {"status": "cancelled", "previous": job}
-
-
-def _convert_delete_output(source: str) -> dict:
-    """Remove the converted sibling without touching the source. No-op if absent."""
-    output = _convert_output_path(source)
-    removed = False
-    try:
-        if os.path.isfile(output):
-            os.remove(output)
-            removed = True
-    except OSError:
-        pass
-    return {"status": "ok", "removed": removed, "output": output}
 
 
 # ------------------------------------------------------------------ #
@@ -2119,7 +1710,8 @@ def _scan_movie(item_dir: str, category: str, rel_path: str) -> dict | None:
     cast_raw = _read_text(os.path.join(item_dir, "cast.txt"))
     if cast_raw:
         cast = [c.strip() for c in re.split(r"[,;]\s*", cast_raw) if c.strip()]
-    director = _read_text(os.path.join(item_dir, "director.txt"))
+    director = _read_text(os.path.join(item_dir, "director.txt")) or \
+        _read_text(os.path.join(item_dir, "creator.txt"))
     trailer = _read_text(os.path.join(item_dir, "trailer.txt"))
 
     item_id = _slugify(rel_path)
@@ -2771,14 +2363,11 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         Always safe to call."""
         strategy = _playback_strategy_for_path(abs_path)
         if strategy == "transcode":
-            # The playlist is generated on the fly; readiness means the fMP4
-            # init segment (moov) has been produced and ffmpeg is available.
+            # The playlist and its segments are generated on demand.
             if not _ffmpeg_available:
                 return {"status": "unavailable", "error": "ffmpeg is not installed"}
-            init_path = _generate_hls_init(abs_path, cache)
-            if init_path is None:
-                return {"status": "error", "error": "Failed to generate HLS init segment"}
-            return {"status": "ready", "progress": _hls_progress(init_path)}
+            _, playlist = _hls_paths(abs_path, cache)
+            return {"status": "ready", "progress": _hls_progress(playlist)}
         else:
             _, remux_path = cache.remux_path(abs_path)
             if cache.is_valid(abs_path, remux_path):
@@ -2839,8 +2428,28 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         meta = _probe_video(abs_path)
         strategy = meta.get("playbackStrategy") or f.get("playbackStrategy") or ("direct" if f.get("browserFriendly") else "transcode")
 
+        # Some browsers can demux Matroska directly. The client opts in after
+        # checking its capabilities and retries without this flag on error.
+        force_transcode = request.args.get("transcode") == "1"
+        if (not force_transcode and request.args.get("native") == "1" and abs_path.lower().endswith(".mkv")
+                and meta.get("videoCodec") in {"h264", "hevc"}
+                and meta.get("audioCodec") in {None, "aac", "mp3", "opus"}):
+            return jsonify({"kind": "direct", "nativeMkv": True,
+                            "url": _stream_url(media_id, file_path)})
+
+        if not force_transcode and (strategy == "copy-hls" or (
+            strategy in ("remux", "remux-hevc") and meta.get("videoCodec") == "h264"
+        )):
+            if not _ffmpeg_available or not _ffprobe_available:
+                return jsonify({"error": "ffmpeg and ffprobe are required"}), 409
+            return jsonify({
+                "kind": "hls", "status": "ready", "mode": "copy",
+                "url": f"/api/cinema/copy-hls/{urllib.parse.quote(media_id, safe='')}/index.m3u8"
+                       f"?file={urllib.parse.quote(file_path, safe='')}",
+            })
+
         # Direct-playable source: serve the original over Range.
-        if strategy == "direct":
+        if strategy == "direct" and not force_transcode:
             return jsonify({
                 "kind": "direct",
                 "url": _stream_url(media_id, file_path),
@@ -2848,38 +2457,8 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
                 "size": f.get("sizeBytes"),
             })
 
-        # Remux path: codec is decodable, container isn't. Run a fast
-        # stream-copy remux into the cache and serve the fMP4 directly.
-        if strategy in ("remux", "remux-hevc"):
-            status = _remux_status(abs_path, cache)
-            if status["status"] == "ready":
-                cache_hash, _ = cache.remux_path(abs_path)
-                return jsonify({
-                    "kind": "remux",
-                    "url": _remux_url(media_id, cache_hash, file_path),
-                    "status": "ready",
-                    "duration": f.get("duration"),
-                    "size": f.get("sizeBytes"),
-                })
-            if status["status"] == "unavailable":
-                return jsonify({
-                    "kind": "unsupported",
-                    "status": "unavailable",
-                    "error": status.get("error", "Remuxing unavailable"),
-                    "download": _stream_url(media_id, file_path),
-                }), 409
-            return jsonify({
-                "kind": "remux",
-                "status": status["status"],
-                "available": _ffmpeg_available,
-            }), 202
-
-        # Transcode path: unsupported codec. Full H.264/AAC transcode into
-        # a transient HLS window stored in the managed cache.
-        status = _play_status(abs_path, cache)
-        if status["status"] != "ready":
-            _transcode_status(abs_path, cache)
-            status = _play_status(abs_path, cache)
+        # Remaining codecs need the existing on-demand transcode path.
+        status = _transcode_status(abs_path, cache)
         if status["status"] == "ready":
             body = {
                 "kind": "hls",
@@ -2895,11 +2474,43 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
                 "error": status.get("error", "Transcoding unavailable"),
                 "download": _stream_url(media_id, file_path),
             }), 409
+        if status["status"] == "error":
+            return jsonify({"error": status.get("error", "Transcoding failed")}), 503
         return jsonify({
             "kind": "hls",
             "status": status["status"],
             "available": _ffmpeg_available,
         }), 202
+
+    @bp.get("/copy-hls/<media_id>/<name>")
+    def copy_hls(media_id, name):
+        file_path = request.args.get("file", "")
+        source = resolve_video_path(get_upload_folder(), roots_getter(), media_id, file_path)
+        if not source or _probe_video(source).get("videoCodec") != "h264":
+            abort(404)
+        cache = _cache_manager(get_upload_folder())
+        if name == "index.m3u8":
+            try:
+                points = _copy_boundaries(source)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                abort(503)
+            durations = [b - a for a, b in zip(points, points[1:])]
+            import math
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
+                     f"#EXT-X-TARGETDURATION:{math.ceil(max(durations))}"]
+            query = urllib.parse.urlencode({"file": file_path})
+            for i, duration in enumerate(durations):
+                lines.extend([f"#EXTINF:{duration:.6f},", f"seg-{i:05d}.ts?{query}"])
+            lines.append("#EXT-X-ENDLIST")
+            return Response("\n".join(lines) + "\n", mimetype="application/vnd.apple.mpegurl",
+                            headers={"Cache-Control": "no-cache"})
+        match = re.fullmatch(r"seg-(\d{5})\.ts", name)
+        if not match:
+            abort(404)
+        segment = _copy_hls_segment(source, int(match.group(1)), cache)
+        if not segment:
+            abort(503)
+        return send_file(segment, mimetype="video/mp2t", conditional=True)
 
     @bp.get("/stream/<media_id>")
     def stream_media(media_id):
@@ -2944,7 +2555,7 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
 
     @bp.get("/hls/<media_id>")
     def stream_hls(media_id):
-        """Serve the HLS playlist, the init segment, or any media segment.
+        """Serve the HLS playlist or a media segment.
 
         Segments are transcoded on demand the first time they are requested,
         then cached. The playlist is generated on the fly from the source
@@ -2977,17 +2588,6 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
                 flags=re.MULTILINE,
             )
 
-            def _rewrite_map(match: "re.Match[str]") -> str:
-                head = match.group(1)
-                init_name = match.group(2)
-                new_uri = f"?file={file_q}&path={urllib.parse.quote(init_name, safe='')}"
-                return f'{head}{new_uri}"'
-
-            text = re.sub(
-                r'(#EXT-X-MAP:[^,\n]*URI=")([^"]+)"',
-                _rewrite_map,
-                text,
-            )
             response = Response(text, mimetype="application/vnd.apple.mpegurl")
             response.headers["Cache-Control"] = "no-cache"
             return response
@@ -2997,24 +2597,16 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         if not candidate or os.path.commonpath([os.path.abspath(hls_dir), os.path.abspath(candidate)]) != os.path.abspath(hls_dir):
             abort(404)
 
-        # ----- Init segment ---------------------------------------------------
-        if rel == _HLS_INIT_NAME:
-            init_path = _generate_hls_init(abs_path, cache)
-            if not init_path or not os.path.isfile(init_path):
-                abort(404)
-            response = send_file(init_path, mimetype="video/mp4", conditional=True)
-            response.headers["Cache-Control"] = "no-cache"
-            return response
-
         # ----- Media segment --------------------------------------------------
-        m = re.match(r"seg-(\d{5})\.m4s$", rel)
+        m = re.fullmatch(r"seg-(\d{5})\.ts", rel)
         if not m:
             abort(404)
         index = int(m.group(1))
         seg_path = _transcode_hls_segment(abs_path, index, cache)
         if not seg_path or not os.path.isfile(seg_path):
             abort(404)
-        response = send_file(seg_path, mimetype="video/iso.segment", conditional=True)
+        _queue_hls_prefetch(abs_path, index, cache)
+        response = send_file(seg_path, mimetype="video/mp2t", conditional=True)
         response.headers["Cache-Control"] = "no-cache"
         return response
 
@@ -3501,6 +3093,51 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
         if trailer:
             _write_text_file(os.path.join(folder, "trailer.txt"), trailer)
 
+    @bp.post("/movies")
+    def upload_movie():
+        """Store a movie and its sidecars in a new library folder."""
+        title = (request.form.get("title") or "").strip()
+        video = request.files.get("file")
+        if not title or not video or not video.filename:
+            return jsonify({"error": "A title and video file are required"}), 400
+        ext = video.filename.rsplit(".", 1)[-1].lower()
+        if ext not in _VIDEO_EXTS:
+            return jsonify({"error": "Unsupported video file type"}), 400
+        category = _safe_folder_name(request.form.get("category") or "Movies", "Movies")
+        folder_name = _safe_folder_name(title, "Untitled Movie")
+        root = _primary_cinema_root()
+        if not root:
+            return jsonify({"error": "Cinema root folder is missing on disk"}), 404
+        parent = _file_safe_join(root, category)
+        destination = _file_safe_join(parent, folder_name) if parent else None
+        if not destination:
+            return jsonify({"error": "Invalid movie path"}), 400
+        if os.path.exists(destination):
+            return jsonify({"error": "A movie folder with this title already exists"}), 409
+        poster = request.files.get("poster")
+        poster_ext = (poster.filename or "").rsplit(".", 1)[-1].lower() if poster else ""
+        if poster and poster_ext not in _IMAGE_EXTS:
+            return jsonify({"error": "Unsupported poster file type"}), 400
+        staging = None
+        try:
+            os.makedirs(parent, exist_ok=True)
+            staging = tempfile.mkdtemp(prefix=".upload-", dir=parent)
+            video.save(os.path.join(staging, f"movie.{ext}"))
+            meta = _json_field("metadata", {})
+            if isinstance(meta, dict):
+                _write_sidecars(staging, meta)
+            if poster:
+                poster.save(os.path.join(staging, f"poster.{poster_ext}"))
+            os.rename(staging, destination)
+            staging = None
+        except OSError as exc:
+            return jsonify({"error": f"Could not save movie: {exc}"}), 500
+        finally:
+            if staging:
+                shutil.rmtree(staging, ignore_errors=True)
+        rel = _rel_to_uploads(destination) or ""
+        return jsonify({"ok": True, "path": rel, "mediaId": _slugify(rel)})
+
     @bp.post("/series")
     def create_series():
         """Create a series folder (and its season folders) on disk.
@@ -3851,73 +3488,5 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
             abort(404)
         cache = _cache_manager(get_upload_folder())
         return jsonify(_transcode_status(abs_path, cache, force=force))
-
-    # --------- MKV → MP4 persistent conversion ---------
-    #
-    # Unlike ``/transcode`` which streams a transient HLS window, this
-    # endpoint writes a sibling ``.mp4`` next to the source. The scanner
-    # picks it up on the next refresh and the player serves it directly
-    # with zero CPU.
-
-    def _resolve_convert_source(media_id: str, file_path: str) -> str | None:
-        """Resolve a convert request to the source file on disk.
-
-        The library dedupes ``Movie.mkv`` against ``Movie.mp4`` so after a
-        conversion completes, the library no longer lists the MKV. Use the
-        raw ``file_path`` (validated to be inside a cinema root) so the
-        caller can still poll status, kick off the job, or delete the
-        converted sibling.
-        """
-        if not file_path:
-            return None
-        abs_path = _file_safe_join(get_upload_folder(), file_path.replace("\\", "/"))
-        if not abs_path or not os.path.isfile(abs_path):
-            return None
-        # Sanity check: must be inside one of the cinema roots.
-        for root in roots_getter():
-            root_abs = os.path.abspath(os.path.join(get_upload_folder(), root.replace("\\", "/")))
-            if os.path.commonpath([root_abs, os.path.abspath(abs_path)]) == root_abs:
-                return abs_path
-        return None
-
-    @bp.get("/convert/<media_id>")
-    def convert_status(media_id):
-        """Return the current convert job state for ``media_id`` + ``file``.
-
-        Includes the output path, mode (``copy`` / ``hw:<encoder>`` /
-        ``sw:libx264``), progress bytes, and any error message.
-        """
-        file_path = request.args.get("file", "")
-        abs_path = _resolve_convert_source(media_id, file_path)
-        if not abs_path:
-            abort(404)
-        force = request.args.get("force") in ("1", "true", "yes")
-        body = _convert_status(abs_path, force=force)
-        # Surface the hardware encoder so the UI can show "GPU accelerated".
-        body["hwEncoder"] = _detect_hw_encoder()
-        return jsonify(body)
-
-    @bp.post("/convert/<media_id>")
-    def convert_trigger(media_id):
-        """Kick off (or re-run) a conversion. Idempotent."""
-        file_path = request.args.get("file", "")
-        abs_path = _resolve_convert_source(media_id, file_path)
-        if not abs_path:
-            abort(404)
-        force = request.args.get("force") in ("1", "true", "yes")
-        return jsonify(_convert_status(abs_path, force=force))
-
-    @bp.delete("/convert/<media_id>")
-    def convert_cancel(media_id):
-        """Cancel an in-flight job and remove the (partial or finished) output."""
-        file_path = request.args.get("file", "")
-        abs_path = _resolve_convert_source(media_id, file_path)
-        if not abs_path:
-            abort(404)
-        # Two flavours: ``?cancel=1`` cancels an in-flight job, plain DELETE
-        # just removes the finished output. Both are useful from the UI.
-        if request.args.get("cancel") in ("1", "true", "yes"):
-            return jsonify(_convert_cancel(abs_path))
-        return jsonify(_convert_delete_output(abs_path))
 
     return bp

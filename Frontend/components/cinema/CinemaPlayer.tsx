@@ -71,6 +71,7 @@ interface ResolvedPlay {
   /** A direct, range-served URL the browser can play natively. */
   kind: "direct"
   url: string
+  nativeMkv?: boolean
 }
 interface ResolvedRemux {
   /** A remuxed fMP4 URL produced by stream-copying a decodable codec into
@@ -80,11 +81,12 @@ interface ResolvedRemux {
   status: "ready"
 }
 interface ResolvedHls {
-  /** An HLS playlist URL (CMAF / fMP4) the browser plays via hls.js or
+  /** An HLS playlist URL the browser plays via hls.js or
    *  native HLS (Safari). */
   kind: "hls"
   url: string
   status: "ready"
+  mode?: string
 }
 
 export interface CinemaPlayerProps {
@@ -120,8 +122,7 @@ export interface CinemaPlayerProps {
  * rendition that's transcoded in the background by ffmpeg).
  *
  * For non-friendly files we poll the endpoint until HLS is ready,
- * then attach hls.js to the <video> element. fMP4 segments go
- * straight into MSE — no transmuxing, fast startup, low CPU.
+ * then attach hls.js to the <video> element.
  */
 export default function CinemaPlayer({
   mediaId,
@@ -143,6 +144,9 @@ export default function CinemaPlayer({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const hideControlsTimer = useRef<number | null>(null)
   const hlsRef = useRef<Hls | null>(null)
+  const [nativeFailedFor, setNativeFailedFor] = useState<string | null>(null)
+  const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
+  const playbackKey = JSON.stringify([mediaId, filePath])
 
   /** What we actually attached to the <video> element. `undefined`
    *  means "not decided yet" (still resolving). */
@@ -195,9 +199,15 @@ export default function CinemaPlayer({
     /* eslint-enable react-hooks/set-state-in-effect */
 
     const params = new URLSearchParams({ file: filePath })
+    if (copyFailedFor === playbackKey) {
+      params.set("transcode", "1")
+    } else if (nativeFailedFor !== playbackKey &&
+        document.createElement("video").canPlayType("video/x-matroska")) {
+      params.set("native", "1")
+    }
 
     const pollOnce = async (): Promise<
-      ResolvedPlay | ResolvedRemux | ResolvedHls | "still-preparing" | "unsupported" | "gone"
+      ResolvedPlay | ResolvedRemux | ResolvedHls | "still-preparing" | "unsupported" | "gone" | "failed"
     > => {
       try {
         const res = await fetch(
@@ -215,8 +225,9 @@ export default function CinemaPlayer({
           return "still-preparing"
         }
         if (!res.ok) {
-          setTranscodeError(`Server error (${res.status})`)
-          return "gone"
+          const body = await res.json().catch(() => ({})) as { error?: string }
+          setTranscodeError(body.error || `Server error (${res.status})`)
+          return "failed"
         }
         const body = (await res.json()) as {
           kind: "direct" | "remux" | "hls"
@@ -224,10 +235,12 @@ export default function CinemaPlayer({
           status?: string
           progress?: { duration: number }
           download?: string
+          nativeMkv?: boolean
+          mode?: string
         }
         if (body.kind === "direct" && body.url) {
           setTranscodeStatus("ready")
-          return { kind: "direct", url: body.url }
+          return { kind: "direct", url: body.url, nativeMkv: body.nativeMkv }
         }
         if (body.kind === "remux" && body.status === "ready" && body.url) {
           setTranscodeStatus("ready")
@@ -238,7 +251,7 @@ export default function CinemaPlayer({
           if (body.progress?.duration) {
             setTranscodeProgress({ duration: body.progress.duration })
           }
-          return { kind: "hls", url: body.url, status: "ready" }
+          return { kind: "hls", url: body.url, status: "ready", mode: body.mode }
         }
         return "still-preparing"
       } catch (err) {
@@ -251,6 +264,11 @@ export default function CinemaPlayer({
       // First call: may already be ready, may be starting, may be unsupported.
       const first = await pollOnce()
       if (cancelled) return
+      if (first === "failed") {
+        setErrorMessage("The server couldn't prepare this video for playback.")
+        setIsLoading(false)
+        return
+      }
       if (first === "gone") {
         setErrorMessage("This file is no longer in your library. Please refresh and try again.")
         setIsLoading(false)
@@ -262,17 +280,17 @@ export default function CinemaPlayer({
         return
       }
       if (first === "still-preparing") {
-        // Poll up to ~10 minutes. HEVC sources need the decoder to
-        // chew through a few GOPs before ffmpeg can emit the first
-        // fMP4 segment; veryfast preset is ~10–15× realtime on this
-        // hardware, so a 2.5-hour movie's first segment lands in
-        // 30–90 s. The first poll after the playlist appears is what
-        // kicks hls.js off, so this only gates the very first play.
+        // Poll until the playback endpoint becomes available.
         for (let i = 0; i < 600 && !cancelled; i++) {
           await new Promise((r) => setTimeout(r, 1000))
           if (cancelled) return
           const next = await pollOnce()
           if (cancelled) return
+          if (next === "failed") {
+            setErrorMessage("The server couldn't prepare this video for playback.")
+            setIsLoading(false)
+            return
+          }
           if (next === "gone") {
             setErrorMessage("This file is no longer in your library. Please refresh and try again.")
             setIsLoading(false)
@@ -303,7 +321,7 @@ export default function CinemaPlayer({
     return () => {
       cancelled = true
     }
-  }, [mediaId, filePath])
+  }, [mediaId, filePath, nativeFailedFor, copyFailedFor, playbackKey])
 
   // ------------------ Attach the resolved source to <video> ------------------
   // For "direct" URLs we just set <video src> and the browser does the
@@ -355,7 +373,7 @@ export default function CinemaPlayer({
 
     // Safari: prefer native HLS via the standard video element. This
     // works on macOS Safari and iPadOS Safari 13+ (and iOS 17.1+ via
-    // Managed Media Source for fMP4 HLS).
+    // Managed Media Source).
     if (v.canPlayType("application/vnd.apple.mpegurl")) {
       if (v.src !== resolved.url) {
         try {
@@ -377,6 +395,9 @@ export default function CinemaPlayer({
 
     const hls = new Hls({
       enableWorker: true,
+      // Give on-demand segments and slower LAN connections more room to catch up.
+      maxBufferLength: 45,
+      maxMaxBufferLength: 90,
       // BackBuffer is large enough for smooth seek-back without
       // re-fetching many segments.
       backBufferLength: 30,
@@ -386,6 +407,10 @@ export default function CinemaPlayer({
     hls.attachMedia(v)
     hls.on(Hls.Events.ERROR, (_event: unknown, data: ErrorData) => {
       if (!data.fatal) return
+      if (resolved.mode === "copy") {
+        setCopyFailedFor(playbackKey)
+        return
+      }
       // Preserve the current playback position across recovery so a seek or
       // transient segment error doesn't dump the user back at the start.
       const resumeAt = hls.media?.currentTime || 0
@@ -772,6 +797,14 @@ export default function CinemaPlayer({
           setIsSeeking(false)
         }}
         onError={() => {
+          if (resolved?.kind === "direct" && resolved.nativeMkv) {
+            setNativeFailedFor(playbackKey)
+            return
+          }
+          if (resolved?.kind === "hls" && resolved.mode === "copy") {
+            setCopyFailedFor(playbackKey)
+            return
+          }
           setIsLoading(false)
           setIsSeeking(false)
           const code = videoRef.current?.error?.code
