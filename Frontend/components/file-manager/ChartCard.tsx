@@ -11,6 +11,7 @@ const Pie = RechartsPie as any
 import { PieSectorDataItem } from "recharts/types/polar/Pie"
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { formatStorageSize } from "@/lib/storage-size"
 import {
   Select,
   SelectContent,
@@ -67,7 +68,7 @@ export default function ChartCard({
     () =>
       types.map((t) => ({
         type: t,
-        value: Number((sizes[t] || 0).toFixed(2)),
+        value: sizes[t] || 0,
         fill: `var(--color-${t})`,
       })),
     [sizes],
@@ -77,6 +78,7 @@ export default function ChartCard({
     () => countData.findIndex((item) => item.type === activeType),
     [activeType, countData],
   )
+  const activeSize = formatStorageSize(sizeData[activeIndex]?.value ?? 0)
 
   return (
     <Card className="border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col">
@@ -174,12 +176,15 @@ export default function ChartCard({
 
         <div className="flex-1 text-center flex flex-col items-center">
           <span className="text-[10px] font-medium text-zinc-400 uppercase tracking-wider block mb-1">
-            Size (MB)
+            Size
           </span>
           <div className="w-full max-w-[110px] aspect-square">
             <ChartContainer config={chartConfig} className="mx-auto aspect-square w-full h-full">
               <PieChart>
-                <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
+                <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel formatter={(value, name) => {
+                  const size = formatStorageSize(Number(value))
+                  return <span>{String(name)}: {size.value} {size.unit}</span>
+                }} />} />
                 <Pie
                   data={sizeData}
                   dataKey="value"
@@ -210,13 +215,11 @@ export default function ChartCard({
                             textAnchor="middle"
                             dominantBaseline="middle"
                           >
-                            <tspan
-                              x={viewBox.cx}
-                              y={viewBox.cy}
-                              className="text-xs font-bold fill-zinc-900 dark:fill-zinc-50"
-                            >
-                              {sizeData[activeIndex].value}m
-                            </tspan>
+                            <tspan x={viewBox.cx} y={Number(viewBox.cy) - 4}
+                              className="font-bold fill-zinc-900 dark:fill-zinc-50"
+                              fontSize={activeSize.value.length > 5 ? 9 : 11}>{activeSize.value}</tspan>
+                            <tspan x={viewBox.cx} y={Number(viewBox.cy) + 9}
+                              className="fill-zinc-500 dark:fill-zinc-400" fontSize={9}>{activeSize.unit}</tspan>
                           </text>
                         )
                       }

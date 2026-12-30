@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useMemo, useEffect, useCallback } from "react"
+import { formatStorageSize } from "@/lib/storage-size"
 import dynamic from "next/dynamic"
 
 import {
@@ -710,7 +711,8 @@ export default function FileManagerContent() {
   const totalSizeBytes = useMemo(() => {
     return Object.values(stats.sizes).reduce((acc, v) => acc + v * 1024 * 1024, 0)
   }, [stats])
-  const totalSizeMB = Number((totalSizeBytes / (1024 * 1024)).toFixed(1))
+  const totalSizeMB = totalSizeBytes / (1024 * 1024)
+  const totalSize = formatStorageSize(totalSizeMB)
   const limitGB = 100
   const limitMB = limitGB * 1024
   const usagePercentage = Math.min((totalSizeMB / limitMB) * 100, 100)
@@ -904,7 +906,7 @@ export default function FileManagerContent() {
             <CardContent className="space-y-4">
               <div>
                 <div className="text-2xl font-bold">
-                  {totalSizeMB >= 1024 ? `${(totalSizeMB / 1024).toFixed(2)} GB` : `${totalSizeMB} MB`} / {limitGB} GB
+                  {totalSize.value} {totalSize.unit} / {limitGB} GB
                 </div>
                 <p className="text-xs text-zinc-500 mt-1">Active files: {fileCount}</p>
               </div>
