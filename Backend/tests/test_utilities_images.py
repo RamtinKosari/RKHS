@@ -71,6 +71,16 @@ class ImageToolsTests(unittest.TestCase):
             result = Image.open(io.BytesIO(response.data))
             self.assertEqual(result.getexif().get(271), None if strip == "true" else "Test Camera")
 
+    def test_png_metadata_is_removed(self):
+        exif = Image.Exif()
+        exif[271] = "Private Camera"
+        data = image_bytes(fmt="PNG", exif=exif)
+        response = self.client.post(self.base + "/export", data={
+            "file": (io.BytesIO(data), "photo.png"), "format": "png", "strip": "true"})
+        self.assertNotIn(271, Image.open(io.BytesIO(response.data)).getexif())
+        preview = self.client.post(self.base + "/preview", data={"file": (io.BytesIO(data), "photo.png")})
+        self.assertEqual(json.loads(preview.headers["X-Image-Info"])["metadata"]["Make"], "Private Camera")
+
     def test_batch_and_validation(self):
         data = MultiDict([("files", (io.BytesIO(image_bytes()), "same.png")),
                           ("files", (io.BytesIO(image_bytes()), "same.png")), ("format", "webp")])

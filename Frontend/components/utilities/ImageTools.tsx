@@ -56,6 +56,7 @@ export default function ImageTools() {
   const [preview, setPreview] = useState<Blob | null>(null)
   const [original, setOriginal] = useState<Blob | null>(null)
   const previewUrl = useObjectUrl(preview), originalUrl = useObjectUrl(original)
+  const [rendered, setRendered] = useState<{ file: File; signature: string } | null>(null)
   const [info, setInfo] = useState<ImageInfo | null>(null)
   const [caps, setCaps] = useState<ImageCapabilities | null>(null)
   const [loading, setLoading] = useState(false)
@@ -119,7 +120,7 @@ export default function ImageTools() {
         const response = await imageRequest("preview", [file], draft ? [...ops, draft] : ops, watermark, {}, controller.signal)
         const details = JSON.parse(response.headers.get("X-Image-Info") || "{}") as ImageInfo
         const blob = await response.blob()
-        if (!controller.signal.aborted) { setInfo(details); setPreview(blob) }
+        if (!controller.signal.aborted) { setInfo(details); setPreview(blob); setRendered({ file, signature: JSON.stringify(draft ? [...ops, draft] : ops) }) }
       } catch (e) {
         if (!controller.signal.aborted) setError(errorMessage(e))
       } finally {
@@ -133,7 +134,7 @@ export default function ImageTools() {
     if (!next) return
     if (next.size > 100 * 1024 * 1024) { setError("Choose an image smaller than 100 MB."); return }
     setFile(next); setOps([]); setRedo([]); setDraft(null); setWatermark(null)
-    setInfo(null); setPreview(null); setOriginal(null); setRegion(null); setSelectionMode("pan")
+    setInfo(null); setRendered(null); setPreview(null); setOriginal(null); setRegion(null); setSelectionMode("pan")
     setAdjust(zeroAdjust); setWidth(""); setHeight(""); setZoom(100); setCompare("off")
     setError(""); setNotice(""); setPicked(""); setTab("Editor")
   }
@@ -168,7 +169,7 @@ export default function ImageTools() {
     return [Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)), Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))]
   }
   function pointerDown(e: ReactPointerEvent<HTMLDivElement>) {
-    if (compare !== "off" || loading || draft || !previewUrl) return
+    if (compare !== "off" || loading || draft || !previewUrl || rendered?.file !== file || rendered?.signature !== JSON.stringify(effective)) return
     if (selectionMode === "color") {
       const [x, y] = point(e), img = imageRef.current
       if (!img) return
@@ -397,7 +398,7 @@ export default function ImageTools() {
         <Field title="Image watermark"><Input type="file" accept="image/*" onChange={(e) => {
           const selected = e.target.files?.[0]
           if (!selected) return
-          if (ops.some((op) => op.type === "watermark" && op.image)) { setError("Reset or undo the image watermark before changing its file."); e.target.value = ""; return }
+          if ([...ops, ...redo].some((op) => op.type === "watermark" && op.image)) { setError("Reset or undo the image watermark before changing its file."); e.target.value = ""; return }
           setWatermark(selected)
         }} /></Field>
         <Button size="sm" variant="outline" disabled={!file || !watermark} onClick={() => commit({ type: "watermark", image: true, opacity: stampOpacity/100, position: stampPosition })}>Add image watermark</Button>

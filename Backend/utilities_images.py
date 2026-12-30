@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import warnings
+from functools import lru_cache
 import zipfile
 from pathlib import Path
 
@@ -52,6 +53,8 @@ def _read_image(data):
                 fmt = original.format or "unknown"
                 exif = original.getexif()
                 image = ImageOps.exif_transpose(original).convert("RGBA")
+                # Pillow may carry PNG EXIF or other metadata through conversions.
+                image.info.clear()
                 exif.pop(274, None)
                 metadata = exif.tobytes() if exif else b""
                 return image, fmt, metadata
@@ -92,12 +95,18 @@ def _rgb_filter(image, operation):
         threshold = _number(operation.get("value", 128), 0, 255, "threshold")
         rgb = ImageOps.grayscale(rgb).point(lambda p: 255 if p >= threshold else 0).convert("RGB")
     elif name in ("sobel", "edges"):
-        gray = np.asarray(ImageOps.grayscale(rgb), dtype=np.float32)
-        p = np.pad(gray, 1, mode="edge")
-        gx = -p[:-2, :-2] + p[:-2, 2:] - 2*p[1:-1, :-2] + 2*p[1:-1, 2:] - p[2:, :-2] + p[2:, 2:]
-        gy = -p[:-2, :-2] - 2*p[:-2, 1:-1] - p[:-2, 2:] + p[2:, :-2] + 2*p[2:, 1:-1] + p[2:, 2:]
-        magnitude = np.hypot(gx, gy) if name == "sobel" else np.abs(gx) + np.abs(gy)
-        rgb = Image.fromarray(np.uint8(np.clip(magnitude, 0, 255))).convert("RGB")
+        gray = np.asarray(ImageOps.grayscale(rgb))
+        # Work in strips to keep memory bounded for large photographs.
+        result = np.empty(gray.shape, dtype=np.uint8)
+        padded = np.pad(gray, 1, mode="edge")
+        for top in range(0, gray.shape[0], 512):
+            bottom = min(gray.shape[0], top + 512)
+            p = padded[top:bottom+2].astype(np.float32)
+            gx = -p[:-2, :-2] + p[:-2, 2:] - 2*p[1:-1, :-2] + 2*p[1:-1, 2:] - p[2:, :-2] + p[2:, 2:]
+            gy = -p[:-2, :-2] - 2*p[:-2, 1:-1] - p[:-2, 2:] + p[2:, :-2] + 2*p[2:, 1:-1] + p[2:, 2:]
+            magnitude = np.hypot(gx, gy) if name == "sobel" else np.abs(gx) + np.abs(gy)
+            result[top:bottom] = np.uint8(np.clip(magnitude, 0, 255))
+        rgb = Image.fromarray(result).convert("RGB")
     elif name == "denoise":
         rgb = rgb.filter(ImageFilter.MedianFilter(3 if operation.get("strength", 1) == 1 else 5))
     elif name == "adjust":
@@ -146,19 +155,32 @@ def _rgb_filter(image, operation):
     return rgb
 
 
+def _model_installed(model):
+    legacy = Path(os.environ.get("U2NET_HOME", str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home()))) / ".u2net"))).expanduser()
+    default = Path(os.environ.get("XDG_DATA_HOME", str(Path.home()))) / ".rembg"
+    root = Path(os.environ.get("U2NET_HOME") or os.environ.get("REMBG_HOME") or default).expanduser()
+    return any(path.is_file() for path in (legacy / (model + ".onnx"),
+        root / "models" / model / (model + ".onnx")))
+
+
+@lru_cache(maxsize=3)
+def _background_session(model):
+    from rembg import new_session
+    return new_session(model)
+
+
 def _background(image, model):
     if model not in ("u2netp", "u2net", "isnet-general-use"):
         raise ImageToolError("Unknown background model.")
-    home = Path(os.environ.get("U2NET_HOME", str(Path.home() / ".u2net"))).expanduser()
-    if not (home / (model + ".onnx")).is_file():
+    if not _model_installed(model):
         raise ImageToolError("Install the selected local model first. See IMAGE_TOOLS.md.", 503)
     try:
-        from rembg import remove, new_session
+        from rembg import remove
     except ImportError as exc:
         raise ImageToolError("Install the optional background removal dependencies. See IMAGE_TOOLS.md.", 503) from exc
     # rembg reads U2NET_HOME when creating the session. Models must already exist.
     try:
-        return remove(image, session=new_session(model)).convert("RGBA")
+        return remove(image, session=_background_session(model)).convert("RGBA")
     except Exception as exc:
         raise ImageToolError("Local background removal failed. Check the model and ONNX Runtime installation.", 503) from exc
 
@@ -242,19 +264,39 @@ def process(image, operations, watermark=None):
     return image
 
 
+def _metadata(data):
+    from PIL.ExifTags import TAGS
+    try:
+        with Image.open(io.BytesIO(data)) as original:
+            exif = original.getexif()
+            result = {}
+            for tag in (271, 272, 305, 306, 315, 33432, 36867, 274):
+                value = exif.get(tag)
+                if isinstance(value, (str, int, float)):
+                    result[TAGS.get(tag, str(tag))] = str(value)[:120]
+            if 34853 in exif:
+                result["GPS"] = "Present"
+            return result
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def image_info(image):
     small = image.copy()
     small.thumbnail((192, 192))
     rgb = small.convert("RGB")
     mask = small.getchannel("A").point(lambda a: 255 if a else 0)
     hist = rgb.histogram(mask=mask)
-    quant = rgb.quantize(colors=8)
-    palette = quant.getpalette()
+    pixels = np.asarray(small)
+    visible = pixels[pixels[:, :, 3] > 0, :3]
     colors = []
-    for count, index in sorted(quant.getcolors() or [], reverse=True):
-        color = palette[index*3:index*3+3]
-        if len(color) == 3:
-            colors.append("#%02x%02x%02x" % tuple(color))
+    if len(visible):
+        quant = Image.fromarray(visible.reshape(1, -1, 3)).quantize(colors=8)
+        palette = quant.getpalette()
+        for count, index in sorted(quant.getcolors() or [], reverse=True):
+            color = palette[index*3:index*3+3]
+            if len(color) == 3:
+                colors.append("#%02x%02x%02x" % tuple(color))
     bins = [[sum(hist[c*256+i:c*256+i+8]) for i in range(0, 256, 8)] for c in range(3)]
     return {"width": image.width, "height": image.height, "palette": colors, "histogram": bins}
 
@@ -313,11 +355,10 @@ def make_blueprint():
 
     @bp.get("/capabilities")
     def capabilities():
-        home = Path(os.environ.get("U2NET_HOME", str(Path.home() / ".u2net"))).expanduser()
         import importlib.util
         return jsonify(available=Image is not None, formats=list(FORMATS), maxMB=100, maxPixels=MAX_PIXELS,
                        rembg=importlib.util.find_spec("rembg") is not None,
-                       models={m: (home / (m + ".onnx")).is_file() for m in ("u2netp", "u2net", "isnet-general-use")})
+                       models={m: _model_installed(m) for m in ("u2netp", "u2net", "isnet-general-use")})
 
     def settings():
         try:
@@ -328,18 +369,19 @@ def make_blueprint():
         quality = round(_number(request.form.get("quality", 90), 1, 100, "quality"))
         target = _number(request.form.get("targetKB", 0), 0, 102400, "target size")
         stamp = request.files.get("watermark")
-        watermark = _read_image(_read_upload(stamp, MAX_BYTES))[0] if stamp else None
-        return ops, fmt, quality, target, watermark, request.form.get("strip", "true") != "false"
+        stamp_data = _read_upload(stamp, MAX_BYTES) if stamp else b""
+        watermark = _read_image(stamp_data)[0] if stamp_data else None
+        return ops, fmt, quality, target, watermark, request.form.get("strip", "true") != "false", len(stamp_data)
 
     @bp.post("/preview")
     def preview():
-        ops, _, _, _, stamp, _ = settings()
-        data = _read_upload(request.files.get("file"), MAX_BYTES)
+        ops, _, _, _, stamp, _, stamp_bytes = settings()
+        data = _read_upload(request.files.get("file"), MAX_BYTES - stamp_bytes)
         image, fmt, _ = _read_image(data)
         original_size = image.size
         image = process(image, ops, stamp)
         info = image_info(image)
-        info.update(sourceFormat=fmt, sourceBytes=len(data), sourceWidth=original_size[0], sourceHeight=original_size[1])
+        info.update(sourceFormat=fmt, sourceBytes=len(data), sourceWidth=original_size[0], sourceHeight=original_size[1], metadata=_metadata(data))
         image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
         out = io.BytesIO()
         image.save(out, format="PNG")
@@ -352,9 +394,9 @@ def make_blueprint():
 
     @bp.post("/export")
     def export():
-        ops, fmt, quality, target, stamp, strip = settings()
+        ops, fmt, quality, target, stamp, strip, stamp_bytes = settings()
         file = request.files.get("file")
-        image, _, exif = _read_image(_read_upload(file, MAX_BYTES))
+        image, _, exif = _read_image(_read_upload(file, MAX_BYTES - stamp_bytes))
         image = process(image, ops, stamp)
         data = encode(image, fmt, quality, target, b"" if strip else exif)
         name = secure_filename(Path(file.filename or "image").stem) or "image"
@@ -365,17 +407,19 @@ def make_blueprint():
 
     @bp.post("/batch")
     def batch():
-        ops, fmt, quality, target, stamp, strip = settings()
+        ops, fmt, quality, target, stamp, strip, stamp_bytes = settings()
         files = request.files.getlist("files")
         if not 1 <= len(files) <= 20 or fmt not in FORMATS:
             raise ImageToolError("Choose 1 to 20 images and a supported output format.")
-        out, used, total = io.BytesIO(), set(), 0
+        out, used, total, missed = io.BytesIO(), set(), 0, 0
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
             for file in files:
-                data = _read_upload(file, MAX_BYTES - total)
+                data = _read_upload(file, MAX_BYTES - stamp_bytes - total)
                 total += len(data)
                 image, _, exif = _read_image(data)
                 result = encode(process(image, ops, stamp), fmt, quality, target, b"" if strip else exif)
+                if target and len(result) > target*1024:
+                    missed += 1
                 if out.tell() + len(result) > 500 * 1024 * 1024:
                     raise ImageToolError("Batch output exceeds 500 MB.", 413)
                 stem = secure_filename(Path(file.filename or "image").stem) or "image"
@@ -386,6 +430,9 @@ def make_blueprint():
                 used.add(name)
                 archive.writestr(name, result)
         out.seek(0)
-        return send_file(out, mimetype="application/zip", as_attachment=True, download_name="rkhs-images.zip")
+        response = send_file(out, mimetype="application/zip", as_attachment=True, download_name="rkhs-images.zip")
+        response.headers["X-Targets-Missed"] = str(missed)
+        response.headers["Access-Control-Expose-Headers"] = "X-Targets-Missed"
+        return response
 
     return bp
