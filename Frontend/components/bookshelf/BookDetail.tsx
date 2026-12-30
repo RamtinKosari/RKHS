@@ -134,7 +134,8 @@ export default function BookDetail({
       <Dialog open={open} onOpenChange={handleDialogChange}>
         <DialogContent
           showCloseButton={false}
-          className="w-[min(96vw,900px)] sm:max-w-4xl p-0 overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 max-h-[92vh] overflow-y-auto"
+          className={cn("w-[min(96vw,900px)] sm:max-w-4xl p-0 overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 max-h-[92vh] overflow-y-auto",
+            readerOpen && "!top-0 !left-0 !translate-x-0 !translate-y-0 !w-screen !max-w-none !h-dvh !max-h-none !rounded-none !block !overflow-hidden !p-0")}
         >
           <DialogTitle className="sr-only">{book.title}</DialogTitle>
 
@@ -361,6 +362,7 @@ export default function BookDetail({
               viewport. */}
           {readerOpen && book.format === "pdf" && (
             <PdfReader
+              bookId={book.id}
               title={book.title}
               url={fileUrl(book)}
               open={readerOpen}

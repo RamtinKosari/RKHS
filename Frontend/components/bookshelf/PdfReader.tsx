@@ -27,11 +27,22 @@ import {
   Maximize2,
   Loader2,
   FileText,
+  Minimize2,
+  Highlighter,
+  MessageSquare,
+  ClipboardList,
+  Languages,
+  ArrowLeftRight,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import PdfResearchPanel, { ColorPicker, type ResearchTab } from "./PdfResearchPanel"
+import {
+  EMPTY_REVIEW, HIGHLIGHT_COLORS, researchRequest,
+  type HighlightColor, type PdfAnnotation, type PdfSelection, type ResearchReview,
+} from "@/lib/bookshelf-research"
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -46,6 +57,7 @@ const RENDER_WINDOW = 4
 const A4_ASPECT = Math.SQRT2 // height / width fallback
 
 export interface PdfReaderProps {
+  bookId: string
   /** Book display title (toolbar). */
   title: string
   /** URL that serves the PDF bytes. */
@@ -61,6 +73,7 @@ export interface PdfReaderProps {
 }
 
 export default function PdfReader({
+  bookId,
   title,
   url,
   open,
@@ -77,10 +90,25 @@ export default function PdfReader({
   const [aspect, setAspect] = useState<number>(A4_ASPECT)
   const [containerWidth, setContainerWidth] = useState(800)
   const [loadingDoc, setLoadingDoc] = useState(true)
+  const [pageMetricsReady, setPageMetricsReady] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const readerRef = useRef<HTMLDivElement | null>(null)
+  const initialPageRef = useRef(initialPage)
+  const initialCountRef = useRef(initialPageCount)
+  const progressRef = useRef(onProgress)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [tab, setTab] = useState<ResearchTab | null>(null)
+  const [selection, setSelection] = useState<PdfSelection | null>(null)
+  const [color, setColor] = useState<HighlightColor>("yellow")
+  const [annotations, setAnnotations] = useState<PdfAnnotation[]>([])
+  const [review, setReview] = useState<ResearchReview>(EMPTY_REVIEW)
+  const [researchReady, setResearchReady] = useState(false)
+  const [researchError, setResearchError] = useState<string | null>(null)
+  const [notice, setNotice] = useState("")
   const tickingRef = useRef(false)
   /** Suppress scroll-driven page tracking while programmatic jumps settle. */
   const jumpUntilRef = useRef(0)
+  const resumePendingRef = useRef(true)
 
   const baseWidth = Math.max(320, containerWidth - FIT_PADDING)
   const renderWidth = fitWidth ? baseWidth : Math.round(baseWidth * ZOOM_STEPS[zoomIdx])
@@ -90,12 +118,97 @@ export default function PdfReader({
   useEffect(() => {
     if (!open) return
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setCurrentPage(Math.max(1, initialPage))
-    setPageDraft(String(Math.max(1, initialPage)))
-    setNumPages(initialPageCount ?? 0)
+    setCurrentPage(Math.max(1, initialPageRef.current))
+    setPageDraft(String(Math.max(1, initialPageRef.current)))
+    setNumPages(initialCountRef.current ?? 0)
     setLoadingDoc(true)
+    setPageMetricsReady(false)
+    resumePendingRef.current = true
     setAspect(A4_ASPECT)
-  }, [open, url, initialPage, initialPageCount])
+  }, [open, url])
+
+  useEffect(() => { progressRef.current = onProgress }, [onProgress])
+
+  useEffect(() => {
+    const changed = () => setFullscreen(document.fullscreenElement === readerRef.current)
+    document.addEventListener("fullscreenchange", changed)
+    return () => { document.removeEventListener("fullscreenchange", changed) }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    researchRequest<{ annotations: PdfAnnotation[]; research: Partial<ResearchReview> }>(
+      `research/${encodeURIComponent(bookId)}`
+    ).then((data) => {
+      if (cancelled) return
+      setAnnotations(data.annotations)
+      setReview({ ...EMPTY_REVIEW, ...data.research })
+      setResearchReady(true)
+    }).catch((e: Error) => { if (!cancelled) setResearchError(e.message) })
+    return () => { cancelled = true }
+  }, [bookId])
+
+  useEffect(() => {
+    function captureSelection() {
+      const selected = window.getSelection()
+      // Keep the captured selection when a toolbar or panel receives focus.
+      if (!selected || selected.isCollapsed || !selected.rangeCount) return
+      const surfaceFor = (node: Node | null) => (node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement)?.closest<HTMLElement>("[data-pdf-surface]")
+      const surface = surfaceFor(selected.anchorNode)
+      if (!surface || !readerRef.current?.contains(surface)) {
+        return
+      }
+      if (surface !== surfaceFor(selected.focusNode)) { setSelection(null); return }
+      const quote = selected.toString().trim()
+      if (!quote || quote.length > 4000) { setSelection(null); return }
+      const bounds = surface.getBoundingClientRect()
+      if (!bounds.width || !bounds.height) return
+      const rects = Array.from(selected.getRangeAt(0).getClientRects()).flatMap((r) => {
+        const left = Math.max(bounds.left, r.left), top = Math.max(bounds.top, r.top)
+        const right = Math.min(bounds.right, r.right), bottom = Math.min(bounds.bottom, r.bottom)
+        return right - left > 1 && bottom - top > 1 ? [{ x: (left - bounds.left) / bounds.width,
+          y: (top - bounds.top) / bounds.height, width: (right - left) / bounds.width, height: (bottom - top) / bounds.height }] : []
+      }).slice(0, 300)
+      if (rects.length) setSelection({ page: Number(surface.dataset.pdfSurface), quote, rects })
+    }
+    document.addEventListener("selectionchange", captureSelection)
+    return () => document.removeEventListener("selectionchange", captureSelection)
+  }, [])
+
+  const clearSelection = () => { window.getSelection()?.removeAllRanges(); setSelection(null) }
+  const researchPath = `research/${encodeURIComponent(bookId)}`
+  async function addAnnotation(data: PdfSelection & { comment: string; color: HighlightColor }) {
+    try {
+      const result = await researchRequest<{ annotation: PdfAnnotation }>(`${researchPath}/annotations`, "POST", data)
+      setAnnotations((prev) => [...prev, result.annotation]); setResearchError(null); clearSelection(); setNotice("Saved.")
+      return true
+    } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not save annotation"); return false }
+  }
+  async function changeAnnotation(id: string, patch: { comment?: string; color?: HighlightColor }) {
+    try {
+      const result = await researchRequest<{ annotations: PdfAnnotation[] }>(`${researchPath}/annotations/${id}`, "PATCH", patch)
+      setAnnotations(result.annotations); setResearchError(null); return true
+    } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not update annotation"); return false }
+  }
+  async function deleteAnnotation(id: string) {
+    try {
+      const result = await researchRequest<{ annotations: PdfAnnotation[] }>(`${researchPath}/annotations/${id}`, "DELETE")
+      setAnnotations(result.annotations); setResearchError(null); return true
+    } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not delete annotation"); return false }
+  }
+  async function saveReview(draft: ResearchReview) {
+    try {
+      const result = await researchRequest<{ research: ResearchReview }>(researchPath, "PUT", draft)
+      setReview(result.research); setResearchError(null); return true
+    } catch (e) { setResearchError(e instanceof Error ? e.message : "Could not save review"); return false }
+  }
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else if (readerRef.current?.requestFullscreen) await readerRef.current.requestFullscreen()
+      else setNotice("Browser fullscreen is unavailable on this device.")
+    } catch { setNotice("Browser fullscreen is unavailable on this device.") }
+  }
 
   // Measure the viewport so pages fit the width.
   useLayoutEffect(() => {
@@ -109,14 +222,25 @@ export default function PdfReader({
     return () => ro.disconnect()
   }, [open])
 
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!open || !pageMetricsReady || !numPages || !el || !resumePendingRef.current) return
+    const page = Math.min(numPages, Math.max(1, initialPageRef.current))
+    resumePendingRef.current = false
+    jumpUntilRef.current = Date.now() + 600
+    el.scrollTop = page === 1 ? 0 : 24 + (page - 1) * (pageHeight + PAGE_GAP)
+    setCurrentPage(page)
+    setPageDraft(String(page))
+  }, [open, pageMetricsReady, numPages, pageHeight])
+
   // Persist progress (parent debounces persistence further).
   useEffect(() => {
-    if (!open || !onProgress || !numPages) return
+    if (!open || !numPages) return
     const t = setTimeout(() => {
-      onProgress({ currentPage, pageCount: numPages })
+      progressRef.current?.({ currentPage, pageCount: numPages })
     }, 500)
     return () => clearTimeout(t)
-  }, [open, currentPage, numPages, onProgress])
+  }, [open, currentPage, numPages])
 
   const goToPage = useCallback(
     (p: number) => {
@@ -164,7 +288,8 @@ export default function PdfReader({
   useEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return
+      if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName) ||
+          (e.target as HTMLElement)?.isContentEditable || !window.getSelection()?.isCollapsed) return
       switch (e.key) {
         case "ArrowRight":
           e.preventDefault()
@@ -213,9 +338,9 @@ export default function PdfReader({
   )
 
   return (
-    <div className={cn("fixed inset-0 z-[100] bg-zinc-950 text-zinc-100", !open && "hidden")}>
+    <div ref={readerRef} className={cn("fixed inset-0 z-[100] bg-zinc-950 text-zinc-100 flex flex-col", !open && "hidden")}>
       {/* Toolbar */}
-      <header className="absolute top-0 inset-x-0 z-10 h-12 flex items-center gap-2 px-3 bg-zinc-900/95 border-b border-zinc-800 backdrop-blur supports-[backdrop-filter]:bg-zinc-900/80">
+      <header className="relative z-10 min-h-12 shrink-0 flex flex-wrap items-center gap-2 px-3 py-1 bg-zinc-900/95 border-b border-zinc-800">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -266,7 +391,7 @@ export default function PdfReader({
             aria-label="Fit width"
             className={cn("text-zinc-300 hover:text-white", fitWidth && "text-white bg-zinc-800")}
           >
-            <Maximize2 className="w-4 h-4" />
+            <ArrowLeftRight className="w-4 h-4" />
           </Button>
         </div>
 
@@ -317,22 +442,51 @@ export default function PdfReader({
             <ChevronRight className="w-4 h-4" />
           </Button>
         </div>
+        <div className="flex items-center gap-1 border-l border-zinc-800 pl-2">
+          <Button size="icon-sm" variant={tab === "notes" ? "secondary" : "ghost"} aria-label="Highlights and notes"
+            onClick={() => setTab(tab === "notes" ? null : "notes")}><MessageSquare className="size-4" /></Button>
+          <Button size="icon-sm" variant={tab === "review" ? "secondary" : "ghost"} aria-label="Article review"
+            onClick={() => setTab(tab === "review" ? null : "review")}><ClipboardList className="size-4" /></Button>
+          <Button size="icon-sm" variant={tab === "translate" ? "secondary" : "ghost"} aria-label="Translate text"
+            onMouseDown={(e) => e.preventDefault()} onClick={() => setTab(tab === "translate" ? null : "translate")}><Languages className="size-4" /></Button>
+          <Button size="icon-sm" variant="ghost" onClick={toggleFullscreen} aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}>
+            {fullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+          </Button>
+        </div>
       </header>
 
       {/* Progress rail under the toolbar */}
-      <div className="absolute top-12 inset-x-0 h-0.5 bg-zinc-800 z-10">
+      <div className="h-0.5 shrink-0 bg-zinc-800 z-10">
         <div
           className="h-full bg-emerald-500 transition-[width] duration-200"
           style={{ width: numPages ? `${(currentPage / numPages) * 100}%` : "0%" }}
         />
       </div>
 
+      <div className="shrink-0 flex flex-wrap items-center gap-2 min-h-9 px-3 py-1 bg-zinc-800 border-b border-zinc-700">
+      {selection ? <>
+        <Highlighter className="size-4" />
+        <ColorPicker color={color} onChange={setColor} />
+        <Button size="sm" disabled={!researchReady} onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void addAnnotation({ ...selection, comment: "", color })}>Highlight</Button>
+        <Button size="sm" variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => setTab("notes")}>Comment</Button>
+        <Button size="sm" variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => setTab("translate")}>Translate</Button>
+        <Button size="icon-sm" variant="ghost" onClick={clearSelection} aria-label="Clear selection"><X className="size-4" /></Button>
+      </> : <span className="text-xs text-zinc-400">Select text on a page to highlight, comment, or translate.</span>}
+      </div>
+      {(notice || researchError) && <div role="status" className="shrink-0 flex items-center justify-between bg-zinc-800 px-3 text-xs py-1">
+        <span className={researchError ? "text-red-400" : "text-zinc-300"}>{researchError || notice}</span>
+        <button aria-label="Dismiss message" onClick={() => { setNotice(""); setResearchError(null) }}><X className="size-3" /></button>
+      </div>}
+
       {/* Continuous page flow */}
+      <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onPointerDown={() => setSelection(null)}
         tabIndex={0}
-        className="absolute inset-x-0 top-12 bottom-0 overflow-y-auto outline-none bg-zinc-800 dark:bg-black focus-visible:ring-0"
+        className="relative flex-1 min-h-0 overflow-auto outline-none bg-zinc-800 dark:bg-black focus-visible:ring-0"
       >
         {loadingDoc && (
           <div className="fixed inset-0 flex items-center justify-center pointer-events-none pt-12">
@@ -352,8 +506,9 @@ export default function PdfReader({
               .then((p) => {
                 const vp = p.getViewport({ scale: 1 })
                 if (vp.width > 0) setAspect(vp.height / vp.width)
+                setPageMetricsReady(true)
               })
-              .catch(() => {})
+              .catch(() => setPageMetricsReady(true))
           }}
           onLoadError={() => setLoadingDoc(false)}
           error={
@@ -374,11 +529,12 @@ export default function PdfReader({
                   style={{ minHeight: pageHeight }}
                   className="flex items-start justify-center w-full"
                 >
+                  <div data-pdf-surface={n} className="relative shrink-0" style={{ width: renderWidth }}>
                   <Page
                     pageNumber={n}
                     width={renderWidth}
-                    renderTextLayer={false}
-                    renderAnnotationLayer={false}
+                    renderTextLayer
+                    renderAnnotationLayer
                     loading={
                       <div
                         style={{ height: pageHeight, width: renderWidth }}
@@ -389,6 +545,12 @@ export default function PdfReader({
                     }
                     className="shadow-2xl shadow-black/60 rounded-sm overflow-hidden !mb-0"
                   />
+                  {annotations.filter((a) => a.page === n).flatMap((a) => a.rects.map((r, i) => (
+                    <span key={`${a.id}-${i}`} aria-hidden className="absolute pointer-events-none z-[3] mix-blend-multiply"
+                      style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.width * 100}%`,
+                        height: `${r.height * 100}%`, backgroundColor: HIGHLIGHT_COLORS[a.color] }} />
+                  )))}
+                  </div>
                 </div>
               ) : (
                 <div
@@ -403,6 +565,14 @@ export default function PdfReader({
             )}
           </div>
         </Document>
+      </div>
+      {tab && !researchReady && tab !== "translate" && <aside className="p-3 text-xs text-zinc-300">
+        {researchError || "Loading research notes…"}
+        <button className="ml-2 underline" onClick={() => setTab(null)}>Close</button>
+      </aside>}
+      {tab && (researchReady || tab === "translate") && <PdfResearchPanel key={researchReady ? "ready" : "loading"} tab={tab} setTab={setTab} page={currentPage} selection={selection}
+        annotations={annotations} review={review} error={researchError} onJump={goToPage}
+        onAdd={addAnnotation} onChange={changeAnnotation} onDelete={deleteAnnotation} onReview={saveReview} />}
       </div>
     </div>
   )
