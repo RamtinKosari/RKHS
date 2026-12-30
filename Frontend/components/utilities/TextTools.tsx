@@ -1,11 +1,12 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { ArrowLeftRight, Bold, Clipboard, Download, FileUp, Heading, Italic, List, Printer } from "lucide-react"
+import { ArrowLeftRight, Bold, Clipboard, Download, FileUp, Heading, Italic, List, Maximize, Maximize2, Minimize2, Printer, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import { researchRequest, type TranslationInfo } from "@/lib/bookshelf-research"
 import { checkResponse, DOCUMENT_API, downloadText, errorMessage } from "@/lib/utilities-documents"
@@ -39,6 +40,12 @@ async function convertText(text: string, from: Format, to: Format) {
   return (await response.json()).text as string
 }
 
+function MarkdownPreview({ text }: { text: string }) {
+  return <div className="prose prose-sm dark:prose-invert max-w-none [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-zinc-100 [&_pre]:p-3 dark:[&_pre]:bg-zinc-900 [&_a]:text-sky-500 [&_table]:border-collapse [&_td]:border [&_td]:p-1 [&_th]:border [&_th]:p-1">
+    {text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown> : <p className="text-zinc-500">Preview appears here.</p>}
+  </div>
+}
+
 export function MarkdownTool() {
   const [text, setText] = useState(() => {
     try { return typeof window === "undefined" ? "" : localStorage.getItem(DRAFT_KEY) ?? "" } catch { return "" }
@@ -49,6 +56,34 @@ export function MarkdownTool() {
   const [busy, setBusy] = useState(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const preview = useRef<HTMLElement>(null)
+  const expandedPreview = useRef<HTMLElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [fullscreen, setFullscreen] = useState<"inline" | "expanded" | null>(null)
+  useEffect(() => {
+    const changed = () => {
+      const element = document.fullscreenElement
+      setFullscreen(element && element === preview.current ? "inline" : element && element === expandedPreview.current ? "expanded" : null)
+    }
+    document.addEventListener("fullscreenchange", changed)
+    return () => {
+      document.removeEventListener("fullscreenchange", changed)
+      if (document.fullscreenElement && (document.fullscreenElement === preview.current || document.fullscreenElement === expandedPreview.current)) {
+        void document.exitFullscreen().catch(() => {})
+      }
+    }
+  }, [])
+  async function toggleFullscreen(element: HTMLElement | null) {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else if (element?.requestFullscreen) await element.requestFullscreen()
+      else setError("Browser fullscreen is unavailable on this device. Use the larger preview instead.")
+    } catch { setError("Browser fullscreen is unavailable on this device. Use the larger preview instead.") }
+  }
+  function closeExpanded() {
+    if (document.fullscreenElement && document.fullscreenElement === expandedPreview.current) void document.exitFullscreen().catch(() => {})
+    setExpanded(false)
+  }
   function update(value: string) {
     setText(value)
     try { localStorage.setItem(DRAFT_KEY, value) } catch { setError("Draft storage is unavailable. Download a copy to keep it.") }
@@ -104,12 +139,40 @@ export function MarkdownTool() {
         <textarea ref={editor} value={text} onChange={(e) => update(e.target.value)} placeholder="# Start writing…"
           className="min-h-80 w-full resize-y bg-transparent p-4 font-mono text-sm outline-none" />
       </div>}
-      {mode !== "edit" && <div className="rkhs-print-document min-h-80 rounded-xl border p-5 break-words">
-        <div className="prose prose-sm dark:prose-invert max-w-none [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-zinc-100 [&_pre]:p-3 dark:[&_pre]:bg-zinc-900 [&_a]:text-sky-500 [&_table]:border-collapse [&_td]:border [&_td]:p-1 [&_th]:border [&_th]:p-1">
-          {text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown> : <p className="text-zinc-500">Preview appears here.</p>}
+      {mode !== "edit" && <section ref={preview} className="rkhs-markdown-pane rounded-xl border overflow-hidden">
+        <div className="flex items-center justify-between border-b px-3 py-1">
+          <span className="text-xs text-zinc-500">Preview</span>
+          <div className="flex gap-1">
+            {!fullscreen && <Button size="icon-sm" variant="ghost" aria-label="Open larger preview" title="Open larger preview" onClick={() => setExpanded(true)}><Maximize /></Button>}
+            <Button size="icon-sm" variant="ghost" aria-label={fullscreen === "inline" ? "Exit fullscreen" : "Enter fullscreen"} title="Toggle fullscreen" onClick={() => void toggleFullscreen(preview.current)}>
+              {fullscreen === "inline" ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+          </div>
         </div>
-      </div>}
+        <div className="rkhs-markdown-body rkhs-print-document min-h-80 p-5 break-words"><MarkdownPreview text={text} /></div>
+      </section>}
     </div>
+    <style>{`
+      .rkhs-markdown-pane:fullscreen { display: flex; flex-direction: column; border-radius: 0; background: var(--background); color: var(--foreground); }
+      .rkhs-markdown-pane:fullscreen .rkhs-markdown-body { flex: 1; min-height: 0; overflow: auto; }
+    `}</style>
+    <Dialog open={expanded} onOpenChange={(open) => { if (!open) closeExpanded() }}>
+      <DialogContent showCloseButton={false} className="max-w-[95vw] sm:max-w-[95vw] p-0 gap-0 overflow-hidden"
+        onEscapeKeyDown={(event) => { if (document.fullscreenElement === expandedPreview.current) event.preventDefault() }}>
+        <section ref={expandedPreview} className="rkhs-markdown-pane flex max-h-[90dvh] flex-col overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b px-4 py-2">
+            <div><DialogTitle>Markdown preview</DialogTitle><DialogDescription className="sr-only">Expanded document preview</DialogDescription></div>
+            <div className="flex gap-1">
+              <Button size="icon-sm" variant="ghost" aria-label={fullscreen === "expanded" ? "Exit fullscreen" : "Enter fullscreen"} title="Toggle fullscreen" onClick={() => void toggleFullscreen(expandedPreview.current)}>
+                {fullscreen === "expanded" ? <Minimize2 /> : <Maximize2 />}
+              </Button>
+              <Button size="icon-sm" variant="ghost" aria-label="Close preview" onClick={closeExpanded}><X /></Button>
+            </div>
+          </div>
+          <div className="rkhs-markdown-body overflow-auto p-5 sm:p-8 break-words"><MarkdownPreview text={text} /></div>
+        </section>
+      </DialogContent>
+    </Dialog>
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
   </div>
 }
