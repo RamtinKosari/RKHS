@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Activity, ArrowLeft, Binary, Braces, Calculator, CalendarDays, Code2, Dices, FileCode2, FileText, KeyRound, Landmark, Languages, Network, Palette, Ruler, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
+import { Activity, ArrowLeft, Binary, Braces, Calculator, CalendarDays, Code2, Dices, FileCode2, FileText, Image as ImageIcon, KeyRound, Landmark, Languages, Network, Palette, Ruler, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -12,13 +12,14 @@ import DeveloperTool, { DeveloperCollection } from "./utilities/DeveloperTool"
 import GeneratorCollection from "./utilities/GeneratorTool"
 import CalculatorCollection from "./utilities/CalculatorTool"
 import ServerCollection from "./utilities/ServerTool"
+import ImageTools from "./utilities/ImageTools"
 import { DEVELOPER_TOOLS, DEVELOPER_WORKSPACES, isWorkspaceKind, type DeveloperId, type DeveloperKind } from "@/lib/developer-tools"
 import { GENERATORS, GENERATOR_GROUPS, type GeneratorGroup, type GeneratorId } from "@/lib/generators"
 import { CALCULATORS, CALCULATOR_GROUPS, type CalculatorGroup, type CalculatorId } from "@/lib/calculators"
 import { SERVER_TOOLS, SERVER_GROUPS, type ServerGroup, type ServerToolId } from "@/lib/server-tools"
 
-type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | `dev-${DeveloperId}` | `gen-${Exclude<GeneratorId, "uuid">}` | `calc-${CalculatorId}` | `server-${ServerToolId}`
-type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer" | "generator" | "calculator" | "server"; kind?: DeveloperKind; generator?: GeneratorId; generatorGroup?: GeneratorGroup; calculator?: CalculatorId; calculatorGroup?: CalculatorGroup; server?: ServerToolId; serverGroup?: ServerGroup }
+type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate" | "images" | `dev-${DeveloperId}` | `gen-${Exclude<GeneratorId, "uuid">}` | `calc-${CalculatorId}` | `server-${ServerToolId}`
+type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string; category?: "developer" | "generator" | "calculator" | "server" | "images"; kind?: DeveloperKind; generator?: GeneratorId; generatorGroup?: GeneratorGroup; calculator?: CalculatorId; calculatorGroup?: CalculatorGroup; server?: ServerToolId; serverGroup?: ServerGroup }
 const GENERATOR_ICONS: Record<GeneratorGroup, LucideIcon> = { secrets: KeyRound, random: Dices, content: Palette }
 const CALCULATOR_ICONS: Record<CalculatorGroup, LucideIcon> = { math: Calculator, convert: Ruler, finance: Landmark, time: CalendarDays }
 const SERVER_ICONS: Record<ServerGroup, LucideIcon> = { monitor: Activity, diagnostics: Network }
@@ -39,6 +40,7 @@ const TOOLS: Tool[] = [
   { id: "ocr", name: "OCR", description: "Extract text from images and scanned PDF pages.", icon: ScanText, color: "text-amber-500 bg-amber-500/10" },
   { id: "convert", name: "Document converter", description: "Convert between plain text, Markdown and HTML.", icon: FileCode2, color: "text-violet-500 bg-violet-500/10" },
   { id: "translate", name: "Offline translator", description: "Translate text using the server’s installed Argos models.", icon: Languages, color: "text-indigo-500 bg-indigo-500/10" },
+  { id: "images", name: "Image Tools", description: "Edit, compare, convert and process images locally.", icon: ImageIcon, color: "text-pink-500 bg-pink-500/10", category: "images" },
   ...DEVELOPER_TOOLS.filter((t) => t.id !== "uuid").map((t): Tool => ({
     id: `dev-${t.id}`, name: t.name, description: t.description, icon: DEV_ICONS[t.kind],
     color: "text-cyan-500 bg-cyan-500/10", category: "developer", kind: t.kind,
@@ -112,7 +114,7 @@ export default function UtilitiesContent() {
     {tool ? <>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" onClick={() => setActive(null)}><ArrowLeft /> Utilities</Button>
-        <span className="text-sm text-zinc-500">{tool.category === "developer" ? "Developer Tools" : tool.category === "generator" ? "Generators" : tool.category === "calculator" ? "Calculators" : tool.category === "server" ? "Server Tools" : "Text & Documents"}</span>
+        <span className="text-sm text-zinc-500">{tool.category === "images" ? "Image Tools" : tool.category === "developer" ? "Developer Tools" : tool.category === "generator" ? "Generators" : tool.category === "calculator" ? "Calculators" : tool.category === "server" ? "Server Tools" : "Text & Documents"}</span>
       </div>
       <div className="flex items-center gap-3">
         <div className={cn("rounded-xl p-3", tool.color)}><tool.icon className="size-6" /></div>
@@ -122,6 +124,7 @@ export default function UtilitiesContent() {
           onClick={() => toggleFavorite(tool.id)}><Star className={cn(favorites.includes(tool.id) && "fill-amber-400 text-amber-400")} /></Button>
       </div>
       {connectionError && ["pdf", "ocr", "convert", "translate"].includes(tool.id) && <p role="alert" className="text-sm text-red-500">{connectionError}</p>}
+      {active === "images" && <ImageTools />}
       {active === "markdown" && <MarkdownTool />}
       {active === "pdf" && <PdfTool capabilities={capabilities} />}
       {active === "ocr" && <OcrTool capabilities={capabilities} />}
@@ -158,12 +161,12 @@ export default function UtilitiesContent() {
               onClick={() => setDisplay(layout)}>{layout === "grouped" ? "Categorized" : "Show all tools"}</Button>)}
           </div>}
         </div>
-        {(["documents", "developer", "generator", "calculator", "server"] as const).map((category) => {
-          const developer = category === "developer", generator = category === "generator", calculator = category === "calculator", server = category === "server"
+        {(["documents", "images", "developer", "generator", "calculator", "server"] as const).map((category) => {
+          const images = category === "images", developer = category === "developer", generator = category === "generator", calculator = category === "calculator", server = category === "server"
           const group = visible.filter((t) => category === "documents" ? !t.category : t.category === category)
           return group.length > 0 && <div key={category} className="space-y-3">
-          <div><h2 className="text-xl font-semibold">{developer ? "Developer Tools" : generator ? "Generators" : calculator ? "Calculators" : server ? "Server Tools" : "Text & Documents"}</h2>
-            <p className="text-sm text-zinc-500">{developer ? "Encode, format, inspect and test data." : generator ? "Generate secrets, random data and content." : calculator ? "Calculate, convert and estimate values." : server ? "Monitor and diagnose your home server." : "Write, convert and work with documents."}</p></div>
+          <div><h2 className="text-xl font-semibold">{images ? "Image Tools" : developer ? "Developer Tools" : generator ? "Generators" : calculator ? "Calculators" : server ? "Server Tools" : "Text & Documents"}</h2>
+            <p className="text-sm text-zinc-500">{images ? "Edit, convert and inspect images on your server." : developer ? "Encode, format, inspect and test data." : generator ? "Generate secrets, random data and content." : calculator ? "Calculate, convert and estimate values." : server ? "Monitor and diagnose your home server." : "Write, convert and work with documents."}</p></div>
           {developer && grouped && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {DEV_GROUPS.map(([kind]) => {
               const matches = group.filter((t) => t.kind === kind)
