@@ -48,6 +48,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
+import { apiUrl } from "@/lib/api"
 
 import BookCard from "./bookshelf/BookCard"
 import type { BookCardMenu } from "./bookshelf/BookCard"
@@ -425,7 +426,7 @@ export default function BookshelfContent() {
         const fd = new FormData()
         fd.set("path", browsePath.join("/"))
         for (const f of Array.from(files)) fd.append("files", f)
-        const res = await fetch(`/api/bookshelf/upload`, { method: "POST", body: fd })
+        const res = await fetch(apiUrl("/api/bookshelf/upload", { absolute: true }), { method: "POST", body: fd })
         const d = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(d.error || `Upload failed (${res.status})`)
         await refresh()

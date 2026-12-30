@@ -28,6 +28,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
+import { apiUrl } from "@/lib/api"
 
 import type { ShelfMeta, TodoItem } from "@/lib/bookshelf-types"
 
@@ -88,7 +89,7 @@ export default function ShelfSettings({
         const fd = new FormData()
         fd.set("path", path.join("/"))
         fd.set("file", file)
-        const res = await fetch(`/api/bookshelf/shelf-photo`, { method: "POST", body: fd })
+        const res = await fetch(apiUrl("/api/bookshelf/shelf-photo", { absolute: true }), { method: "POST", body: fd })
         if (!res.ok) {
           const d = await res.json().catch(() => ({}))
           throw new Error(d.error || `Upload failed (${res.status})`)

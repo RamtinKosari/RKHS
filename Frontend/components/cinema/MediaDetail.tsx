@@ -34,6 +34,7 @@ import {
   Cpu,
   HardDriveDownload,
   Images,
+  Pencil,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -54,6 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
+import { apiUrl } from "@/lib/api"
 
 import type {
   Collection,
@@ -70,9 +72,8 @@ import { STATUS_LABEL, STATUS_OPTIONS } from "@/lib/cinema-storage"
 
 import CinemaPlayer from "./CinemaPlayer"
 
-// Every backend call goes through the Next.js rewrite proxy (see
-// `next.config.ts`), so relative URLs are always safe — no port, no
-// CORS gymnastics.
+// Reads use the Next.js rewrite proxy. Multipart uploads go directly to
+// Flask because Next's rewrite proxy limits request body size.
 //
 // ``artUrl`` takes an optional ``version`` so the UI can bust the
 // browser's image cache immediately after a poster/backdrop upload
@@ -221,6 +222,20 @@ export default function MediaDetail({
    */
   const [posterVersion, setPosterVersion] = useState<number>(0)
   const [backdropVersion, setBackdropVersion] = useState<number>(0)
+  const playerSlotRef = useRef<HTMLDivElement | null>(null)
+
+  // The player renders above the season list, so bring it into view when
+  // the user picks an episode further down the modal.
+  useEffect(() => {
+    if (!playerOpen) return
+    const id = window.setTimeout(() => {
+      playerSlotRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      })
+    }, 60)
+    return () => window.clearTimeout(id)
+  }, [playerOpen, activeIndex])
 
   // Re-sync activeIndex when the queue changes (different media opened).
   useEffect(() => {
@@ -251,6 +266,54 @@ export default function MediaDetail({
     setActiveIndex((i) => (i - 1 >= 0 ? i - 1 : 0))
   }, [])
 
+  /**
+   * Append an episode file to one of this series' seasons. The backend
+   * stores it as ``SxxEyy`` so the order never depends on the file name.
+   */
+  const handleUploadEpisode = useCallback(
+    async (seasonNumber: number, file: File) => {
+      const fd = new FormData()
+      fd.set("path", media.path)
+      fd.set("season", String(seasonNumber))
+      fd.set("file", file, file.name)
+      const res = await fetch(apiUrl("/api/cinema/series/episodes", { absolute: true }), {
+        method: "POST",
+        body: fd,
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Upload failed (${res.status})`)
+      }
+      onRefresh?.()
+    },
+    [media.path, onRefresh]
+  )
+
+  /** Rename an episode (stored in the series' ``episodes.json`` sidecar). */
+  const handleRenameEpisode = useCallback(
+    async (seasonNumber: number, episodeNumber: number, title: string) => {
+      const fd = new FormData()
+      fd.set("path", media.path)
+      fd.set("season", String(seasonNumber))
+      fd.set("number", String(episodeNumber))
+      fd.set("title", title)
+      const res = await fetch("/api/cinema/series/episodes/meta", {
+        method: "POST",
+        body: fd,
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Rename failed (${res.status})`)
+      }
+      onRefresh?.()
+    },
+    [media.path, onRefresh]
+  )
+
   // Persist playback progress for the active file.
   const handleProgress = useCallback(
     (info: { fileId: string; mediaId: string; currentTime: number; duration: number }) => {
@@ -270,20 +333,60 @@ export default function MediaDetail({
       }
       if (!state?.startedAt) patch.startedAt = Date.now()
       if (finished && state?.status !== "completed") patch.status = "completed"
+      // Series keep a per-episode progress map so the season list can show
+      // what is done and resume each episode where it was left.
+      if (media.seasons && info.fileId) {
+        patch.episodeProgress = {
+          ...(state?.episodeProgress ?? {}),
+          [info.fileId]: {
+            progress: finished ? total : progress,
+            duration: total,
+            updatedAt: Date.now(),
+          },
+        }
+      }
       onStateChange(media.id, patch)
     },
-    [media.id, onStateChange, state?.duration, state?.startedAt, state?.status]
+    [
+      media.id,
+      media.seasons,
+      onStateChange,
+      state?.duration,
+      state?.startedAt,
+      state?.status,
+      state?.episodeProgress,
+    ]
   )
 
   const handleEnded = useCallback(() => {
-    onStateChange(media.id, {
+    const patch: Partial<MediaState> = {
       progress: state?.duration || 0,
       status: "completed",
       lastWatchedAt: Date.now(),
-    })
+    }
+    // Mark the finished episode as watched so the season list can tick it off.
+    const fileId = active?.id
+    if (media.seasons && fileId && state?.duration) {
+      patch.episodeProgress = {
+        ...(state?.episodeProgress ?? {}),
+        [fileId]: {
+          progress: state.duration,
+          duration: state.duration,
+          updatedAt: Date.now(),
+        },
+      }
+    }
+    onStateChange(media.id, patch)
     // Advance to the next file if there is one.
     setActiveIndex((i) => (i + 1 < queue.length ? i + 1 : i))
-  }, [media.id, onStateChange, queue.length, state?.duration])
+  }, [
+    active?.id,
+    media.id,
+    media.seasons,
+    onStateChange,
+    queue.length,
+    state,
+  ])
 
   // ---------------- Status / rating / review / notes / tags ----------------
 
@@ -456,7 +559,10 @@ export default function MediaDetail({
               section, the player swaps in here. No more "Play now" banner
               sitting in this slot in the dark theme. */}
           {playerOpen && active && (
-            <div className="rounded-xl overflow-hidden bg-black aspect-video ring-1 ring-zinc-200 dark:ring-zinc-800 shadow-md shadow-black/20 dark:shadow-black/40">
+            <div
+              ref={playerSlotRef}
+              className="rounded-xl overflow-hidden bg-black aspect-video ring-1 ring-zinc-200 dark:ring-zinc-800 shadow-md shadow-black/20 dark:shadow-black/40"
+            >
               <CinemaPlayer
                 key={active.filePath}
                 mediaId={media.id}
@@ -464,7 +570,10 @@ export default function MediaDetail({
                 fileId={active.id}
                 subtitles={active.subtitles}
                 poster={artUrl(media, "poster", null, posterVersion) ?? undefined}
-                initialProgress={state?.resumeFileId === active.id ? state.progress || 0 : 0}
+                initialProgress={
+                  state?.episodeProgress?.[active.id]?.progress ??
+                  (state?.resumeFileId === active.id ? state.progress || 0 : 0)
+                }
                 initialDuration={state?.duration || 0}
                 showCloseButton
                 onClose={() => setPlayerOpen(false)}
@@ -543,6 +652,10 @@ export default function MediaDetail({
               media={media}
               onPlay={handlePlay}
               activeFileId={active?.id ?? null}
+              resumeFileId={state?.resumeFileId ?? null}
+              episodeProgress={state?.episodeProgress}
+              onUploadEpisode={handleUploadEpisode}
+              onRenameEpisode={handleRenameEpisode}
             />
           ) : media.files.length > 0 ? (
             <FileList
@@ -1122,62 +1235,274 @@ function FileList({
   )
 }
 
+/** 42:10 / 1:22:05 */
+function formatClock(seconds?: number | null): string | null {
+  if (!seconds || seconds <= 0) return null
+  const total = Math.round(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`
+}
+
 function SeasonList({
   media,
   onPlay,
   activeFileId,
+  resumeFileId,
+  episodeProgress,
+  onUploadEpisode,
+  onRenameEpisode,
 }: {
   media: MediaItem
   onPlay: (index: number) => void
   activeFileId: string | null
+  resumeFileId?: string | null
+  episodeProgress?: Record<
+    string,
+    { progress: number; duration: number; updatedAt: number }
+  >
+  onUploadEpisode?: (seasonNumber: number, file: File) => Promise<void>
+  onRenameEpisode?: (
+    seasonNumber: number,
+    episodeNumber: number,
+    title: string
+  ) => Promise<void>
 }) {
+  const [uploading, setUploading] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draftTitle, setDraftTitle] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const seasons = media.seasons ?? []
+
+  /**
+   * Open on the season the user was last watching, so "Continue" lands in
+   * the right place instead of always jumping back to season 1.
+   */
+  const [seasonNumber, setSeasonNumber] = useState<number | null>(() => {
+    const target = resumeFileId ?? activeFileId
+    const found = seasons.find((s) =>
+      s.episodes.some((ep) => ep.id === target)
+    )
+    return found?.number ?? seasons[0]?.number ?? null
+  })
+
+  const selected =
+    seasons.find((s) => s.number === seasonNumber) ?? seasons[0] ?? null
+
+  const handlePick = async (files: FileList | null) => {
+    const file = files?.[0]
+    if (!file || !onUploadEpisode || !selected) return
+    setError(null)
+    setUploading(true)
+    try {
+      await onUploadEpisode(selected.number, file)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed")
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const commitTitle = async (season: number, episode: number) => {
+    const title = draftTitle.trim()
+    setEditingId(null)
+    if (!title || !onRenameEpisode) return
+    try {
+      await onRenameEpisode(season, episode, title)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Rename failed")
+    }
+  }
+
   if (!media.seasons) return null
 
   return (
     <Section title="Seasons" icon={Tv}>
       <div className="space-y-3">
-        {media.seasons.map((s) => (
-          <details
-            key={s.number}
-            open={s.number === 1}
-            className="rounded-md border border-zinc-200 dark:border-zinc-800"
-          >
-            <summary className="px-3 py-2 cursor-pointer text-xs font-medium flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/60 rounded-md">
-              <ChevronDown className="w-3.5 h-3.5 transition-transform [[open]_&]:rotate-0 rotate-[-90deg]" />
-              {s.title} · {s.episodes.length} ep
-            </summary>
-            <ul className="px-2 pb-2 space-y-1">
-              {s.episodes.map((ep) => {
-                // Resolve flat index in queue.
-                const idx = globalIndex(media, s.number, ep.id)
-                const active = activeFileId === ep.id
-                return (
-                  <li key={ep.id}>
+        {error && (
+          <p className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1.5 text-[11px] text-rose-700 dark:border-rose-800 dark:bg-rose-900/30 dark:text-rose-200">
+            {error}
+          </p>
+        )}
+
+        {/* Season picker */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {seasons.map((s) => {
+            const isActive = s.number === selected?.number
+            const watched = s.episodes.filter((ep) => {
+              const p = episodeProgress?.[ep.id]
+              if (!p || !p.duration) return false
+              return p.progress / p.duration >= 0.95
+            }).length
+            return (
+              <button
+                key={s.number}
+                type="button"
+                onClick={() => setSeasonNumber(s.number)}
+                className={cn(
+                  "shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  isActive
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-zinc-200 text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                )}
+              >
+                {s.title}
+                <span className="ml-1 tabular-nums opacity-70">
+                  · {s.episodes.length}
+                </span>
+                {watched > 0 && (
+                  <span className="ml-1 opacity-60">· {watched}✓</span>
+                )}
+              </button>
+            )
+          })}
+          {onUploadEpisode && selected && (
+            <button
+              type="button"
+              className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200 px-2.5 py-1 text-[11px] text-zinc-500 hover:bg-zinc-50 hover:text-zinc-700 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploading ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Upload className="w-3 h-3" />
+              )}
+              Add episode
+            </button>
+          )}
+        </div>
+
+        {/* Episodes of the selected season */}
+        {selected && (
+          <ul className="max-h-80 space-y-0.5 overflow-y-auto pr-1">
+            {selected.episodes.map((ep) => {
+              const idx = globalIndex(media, selected.number, ep.id)
+              const isActive = activeFileId === ep.id
+              const editing = editingId === ep.id
+              const epProgress = episodeProgress?.[ep.id]
+              const pct =
+                epProgress && epProgress.duration > 0
+                  ? Math.min(
+                      100,
+                      Math.round(
+                        (epProgress.progress / epProgress.duration) * 100
+                      )
+                    )
+                  : 0
+              const watched = pct >= 95
+              const runtime = formatClock(ep.duration)
+              return (
+                <li key={ep.id}>
+                  <div
+                    className={cn(
+                      "group flex items-center gap-2 rounded-md p-1.5 transition-colors",
+                      "hover:bg-zinc-100 dark:hover:bg-zinc-800/60",
+                      isActive && "bg-primary/5 ring-1 ring-primary/40"
+                    )}
+                  >
+                    {/* The whole left block plays the episode. */}
                     <button
+                      type="button"
                       onClick={() => onPlay(idx)}
-                      className={cn(
-                        "w-full flex items-center gap-3 p-2 rounded-md text-left transition-colors",
-                        "hover:bg-zinc-100 dark:hover:bg-zinc-800/60",
-                        active && "bg-primary/5 ring-1 ring-primary/40"
-                      )}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      aria-label={`Play ${selected.title} episode ${ep.number}`}
                     >
-                      <div className="w-8 h-8 rounded bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center text-[10px] tabular-nums text-zinc-500 shrink-0">
-                        {String(ep.number).padStart(2, "0")}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-medium truncate">{ep.title}</p>
-                        <p className="text-[10px] text-zinc-500">
-                          {ep.size} · .{ep.ext} · {ep.subtitles.length} sub
-                        </p>
-                      </div>
-                      <Play className="w-3.5 h-3.5 text-zinc-400" />
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-zinc-100 text-[10px] tabular-nums text-zinc-500 dark:bg-zinc-900">
+                        {watched ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          String(ep.number).padStart(2, "0")
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        {editing ? (
+                          <Input
+                            autoFocus
+                            value={draftTitle}
+                            onChange={(e) => setDraftTitle(e.target.value)}
+                            onBlur={() => commitTitle(selected.number, ep.number)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault()
+                                void commitTitle(selected.number, ep.number)
+                              }
+                              if (e.key === "Escape") setEditingId(null)
+                            }}
+                            className="h-7 text-xs"
+                          />
+                        ) : (
+                          <span className="block truncate text-xs font-medium">
+                            {ep.title}
+                          </span>
+                        )}
+                        <span className="mt-0.5 block truncate text-[10px] text-zinc-500">
+                          {runtime ? `${runtime} · ` : ""}
+                          {ep.size} · .{ep.ext}
+                          {ep.subtitles.length > 0
+                            ? ` · ${ep.subtitles.length} sub`
+                            : ""}
+                          {ep.originalName && ep.originalName !== ep.filename
+                            ? ` · ${ep.originalName}`
+                            : ""}
+                        </span>
+                        {pct > 0 && pct < 95 && (
+                          <span className="mt-1 block h-0.5 w-full max-w-[160px] overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                            <span
+                              className="block h-full bg-primary"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </span>
+                        )}
+                      </span>
                     </button>
-                  </li>
-                )
-              })}
-            </ul>
-          </details>
-        ))}
+
+                    {/* Explicit play button. */}
+                    <button
+                      type="button"
+                      onClick={() => onPlay(idx)}
+                      className="shrink-0 rounded p-1 text-zinc-400 opacity-70 transition-opacity hover:bg-zinc-200/70 hover:text-foreground group-hover:opacity-100 dark:hover:bg-zinc-700"
+                      aria-label={`Play episode ${ep.number}`}
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Rename. */}
+                    {onRenameEpisode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftTitle(ep.title)
+                          setEditingId(ep.id)
+                        }}
+                        className="shrink-0 rounded p-1 text-zinc-400 opacity-70 transition-opacity hover:bg-zinc-200/70 hover:text-foreground group-hover:opacity-100 dark:hover:bg-zinc-700"
+                        aria-label={`Rename episode ${ep.number}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*,.mkv,.mp4,.webm,.mov,.m4v,.avi"
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files
+            e.target.value = ""
+            void handlePick(files)
+          }}
+        />
       </div>
     </Section>
   )
@@ -1219,7 +1544,7 @@ function ArtManager({
       fd.set("kind", kind)
       fd.set("file", file)
       const res = await fetch(
-        `/api/cinema/art/${encodeURIComponent(mediaId)}`,
+        apiUrl(`/api/cinema/art/${encodeURIComponent(mediaId)}`, { absolute: true }),
         { method: "POST", body: fd }
       )
       if (!res.ok) {
@@ -1314,7 +1639,7 @@ function PosterUploader({
       fd.set("kind", "poster")
       fd.set("file", file)
       const res = await fetch(
-        `/api/cinema/art/${encodeURIComponent(mediaId)}`,
+        apiUrl(`/api/cinema/art/${encodeURIComponent(mediaId)}`, { absolute: true }),
         { method: "POST", body: fd }
       )
       if (!res.ok) {
@@ -1384,7 +1709,7 @@ function BackdropUploader({
       fd.set("kind", "backdrop")
       fd.set("file", file)
       const res = await fetch(
-        `/api/cinema/art/${encodeURIComponent(mediaId)}`,
+        apiUrl(`/api/cinema/art/${encodeURIComponent(mediaId)}`, { absolute: true }),
         { method: "POST", body: fd }
       )
       if (!res.ok) {
@@ -1721,7 +2046,7 @@ function ScreenshotsManager({
       const fd = new FormData()
       for (const f of accepted) fd.append("files", f)
       const res = await fetch(
-        `/api/cinema/screenshots/${encodeURIComponent(mediaId)}`,
+        apiUrl(`/api/cinema/screenshots/${encodeURIComponent(mediaId)}`, { absolute: true }),
         { method: "POST", body: fd }
       )
       if (!res.ok) {

@@ -5,16 +5,12 @@
 // use relative URLs — there's no port or host to worry about. When the
 // frontend is built for production, the same proxy applies.
 //
-// If you ever need to call the backend from outside the proxy (rare —
-// e.g. a Node.js server component, an SSR fetch), pass an explicit
-// `host` and we'll switch back to absolute URLs. In the browser we just
-// emit the relative path so the user-agent picks up the proxy.
+// Large browser uploads use an absolute URL so their request bodies do not
+// pass through Next's size-limited rewrite proxy.
 
 const BACKEND_HOST =
   process.env.NEXT_PUBLIC_BACKEND_HOST ||
-  (typeof window !== "undefined" && window.location.hostname !== "localhost"
-    ? `${window.location.hostname}:5000`
-    : null)
+  (typeof window !== "undefined" ? `${window.location.hostname}:5000` : null)
 
 /** Build an absolute-or-relative URL to a backend endpoint. */
 export function apiUrl(path: string, opts: { absolute?: boolean } = {}): string {

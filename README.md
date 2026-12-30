@@ -53,6 +53,9 @@ Then open the frontend in a browser from any device on the same network:
 http://<SERVER_IP>:3000
 ```
 
+Uploads connect directly to the Flask backend on port 5000, so both ports
+3000 and 5000 must be reachable from devices on your local network.
+
 ## Demo
 https://github.com/user-attachments/assets/62401ad1-0de1-4a1b-9dd7-237d0a436469
 
@@ -137,6 +140,7 @@ uploads/Videos/Cinema/
 ├── Series/
 │   └── Breaking Bad/
 │       ├── poster.jpg
+│       ├── episodes.json          # optional, per-episode titles
 │       ├── Season 1/
 │       │   ├── S01E01.mkv
 │       │   ├── S01E01.en.srt
@@ -153,6 +157,49 @@ its own item. Loose files under the `Cinema` root are auto-grouped into the
 names and Plex-style filenames like
 `Pacific.Rim.2013.1080p.BluRay.10bit.8CH.x265.mkv` (year is detected
 wherever it appears in the string).
+
+### Uploading a series
+
+Use the **Add series** button at the top of the Cinema tab. The dialog
+creates the folder tree for you and uploads every episode on its own
+request, so multi-gigabyte files report progress and a single failure never
+loses the whole batch.
+
+- Give the show a **title** and pick a **category** (`Series`, `Movies`, …).
+- Add **seasons** and attach episode files to each of them. **Files** adds
+  loose picks; **Folder** adds a whole season directory (the folder name is
+  read as the season number — `Season 2/` becomes season 2).
+- Episode numbers are taken from the file names where possible
+  (`S01E03`, `E04`, `Episode 5`, `1x02`, `Show - 07 - Title.mkv`,
+  `قسمت ۳`) and the files are stored as `SxxEyy` so the order never
+  depends on the names.
+- Optional **poster**, synopsis, genres, rating, cast, creator and trailer
+  are written as the same sidecar files the scanner reads.
+- Click an episode title in the detail modal to rename it, or use the
+  **Episode** button in a season header to append a new file later.
+
+Files dropped in by hand (SFTP, rsync, the Storage tab) work exactly the
+same — see below.
+
+### How series and seasons are detected
+
+The scanner is deliberately forgiving, because the Storage tab sanitises
+folder names (`secure_filename` turns `Season 1` into `Season_1`):
+
+| What you see on disk | What the scanner does |
+|---|---|
+| `Series/Breaking Bad/Season 1/S01E01.mkv` | series → season 1 → episode 1 |
+| `Series/Breaking Bad/Season_1/S01E01.mkv` | same — `_` is accepted |
+| `Series/Breaking Bad/Season-1/…`, `Season1`, `S01`, `S_1` | same |
+| `Series/Breaking Bad/Specials/…` | season 0 (listed first) |
+| `Series/Breaking Bad/S01E01.mkv` (no season folder) | season 1, episode 1 |
+| `Breaking Bad/Season 1/…` (no category folder) | series — the show is detected by structure |
+| `My Anime/Season 1/…` (category not named "Series") | series — season folders win over the category name |
+
+Episode numbers are read from the file name; if a name carries no number
+the episodes are ordered naturally (`ep 2` before `ep 10`) and numbered
+after the highest detected one. Resolution, codec and year tokens
+(`1080p`, `x265`, `2019`) are never mistaken for an episode number.
 
 ### Optional metadata files
 
@@ -241,12 +288,18 @@ available.
 
 - **Library, Continue Watching, Watchlist, Watching, Completed, Favorites**
   sections, each with their own counter
+- **Add series** — upload a show with its seasons and episodes straight
+  from the UI (progress per file, folders detected automatically)
 - **Grid / list** view toggle, full-text search, and a sort selector
   (recently watched, title, year, your rating, runtime, recently added)
 - **Type & folder chips** so you can scope to Movies / Series / Animation
   / Docs / Shorts or a specific category
 - **Detail modal** with backdrop hero, poster, synopsis, cast, director,
   genres, runtime, files / seasons list, and an inline player
+- **Season picker** — one pill per season (with the episode count and how
+  many are watched), and a scrollable episode list where the whole row or
+  the ▶ button starts playback, a per-episode progress bar shows where you
+  stopped, and ✎ renames an episode
 - **Watch status** (`Plan / Watching / Completed / Dropped`), **favorite**,
   **rewatch count**, personal **0–10 rating**, **review** and **notes**
   textareas, **tags** and **mood tags** chips, and **add-to-collection**
@@ -289,6 +342,10 @@ available.
 | GET    | `/art/<id>?kind=poster\|backdrop&name=…` | Artwork                                |
 | POST   | `/art/<id>` (multipart, `kind`, `file`) | Upload poster/backdrop image            |
 | DELETE | `/art/<id>?kind=poster\|backdrop` | Remove poster/backdrop                       |
+| POST   | `/series` (multipart, `title`, `category`, `seasons`, `metadata`, `poster`) | Create a series folder + season folders |
+| POST   | `/series/episodes` (multipart, `path`, `season`, `number`, `title`, `file`) | Add an episode to a season        |
+| POST   | `/series/episodes/meta` (multipart, `path`, `season`, `number`, `title`) | Rename an episode          |
+| DELETE | `/series/episodes` (`path`, `season`, `number`) | Delete an episode file                    |
 | GET    | `/state`                          | All user state                               |
 | GET    | `/state/<id>`                     | Single state entry                           |
 | POST   | `/state/<id>`                     | Upsert state fields                          |

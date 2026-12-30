@@ -1,0 +1,4 @@
+# Runtime data and generated Python files
+Backend/uploads/
+__pycache__/
+*.py[cod]

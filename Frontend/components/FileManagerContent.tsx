@@ -58,6 +58,7 @@ import type {
   FolderTreeNode,
   ClipboardItem,
 } from "@/lib/types"
+import { apiUrl } from "@/lib/api"
 
 const ChartCard = dynamic(() => import("@/components/file-manager/ChartCard"), {
   ssr: false,
@@ -81,10 +82,7 @@ const QrCodeCard = dynamic(() => import("@/components/file-manager/QrCodeCard"),
   ),
 })
 
-const API_BASE =
-  typeof window !== "undefined"
-    ? `http://${window.location.hostname}:5000/api`
-    : "http://localhost:5000/api"
+const API_BASE = "/api"
 
 export default function FileManagerContent() {
   const [items, setItems] = useState<StorageItem[]>([])
@@ -132,6 +130,7 @@ export default function FileManagerContent() {
   const [selectedUploadFiles, setSelectedUploadFiles] = useState<File[]>([])
   const [isUploading, setIsUploading] = useState(false)
   const [uploadComplete, setUploadComplete] = useState(false)
+  const [uploadError, setUploadError] = useState("")
 
   // Folder management dialogs
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false)
@@ -234,6 +233,7 @@ export default function FileManagerContent() {
   const handleRealUpload = async () => {
     if (selectedUploadFiles.length === 0) return
     setIsUploading(true)
+    setUploadError("")
 
     const formData = new FormData()
     selectedUploadFiles.forEach(file => {
@@ -242,12 +242,23 @@ export default function FileManagerContent() {
     formData.append("path", currentPath)
 
     try {
-      const res = await fetch(`${API_BASE}/upload`, {
+      // Upload directly to Flask: Next's rewrite proxy truncates large request bodies.
+      const res = await fetch(apiUrl("/api/upload", { absolute: true }), {
         method: "POST",
         body: formData,
       })
 
-      if (res.ok) {
+      if (!res.ok) {
+        const body = await res.text()
+        let detail = body.trim()
+        try {
+          const parsed = JSON.parse(body)
+          detail = parsed.error || parsed.message || detail
+        } catch {
+          if (detail.startsWith("<")) detail = ""
+        }
+        setUploadError(detail ? `Upload failed (${res.status}): ${detail.slice(0, 200)}` : `Upload failed (HTTP ${res.status})`)
+      } else {
         setUploadComplete(true)
         setSelectedUploadFiles([])
         await fetchItems(currentPath)
@@ -258,6 +269,7 @@ export default function FileManagerContent() {
       }
     } catch (err) {
       console.error("Upload failed:", err)
+      setUploadError(err instanceof Error ? err.message : "Could not reach the server")
     } finally {
       setIsUploading(false)
     }
@@ -832,6 +844,7 @@ export default function FileManagerContent() {
                       onChange={(e) => {
                         if (e.target.files) {
                           setSelectedUploadFiles(Array.from(e.target.files))
+                          setUploadError("")
                         }
                       }} 
                     />
@@ -856,6 +869,11 @@ export default function FileManagerContent() {
                   {uploadComplete && (
                     <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-sm font-medium bg-emerald-50 dark:bg-emerald-950/30 p-3 rounded-md">
                       <CheckCircle2 className="w-4 h-4" /> Uploaded successfully!
+                    </div>
+                  )}
+                  {uploadError && (
+                    <div role="alert" className="text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 p-3 rounded-md">
+                      {uploadError}
                     </div>
                   )}
                 </div>

@@ -34,9 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Separator } from "@/components/ui/separator"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 
-const API_BASE = typeof window !== "undefined"
-  ? `http://${window.location.hostname}:5000/api`
-  : "http://localhost:5000/api"
+const API_BASE = "/api"
 
 const MUSIC_DIR = "Musics"
 const LS_FAVORITES = "rkhs-music-favorites"

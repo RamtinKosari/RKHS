@@ -29,10 +29,7 @@ import PreviewCarousel from "./PreviewCarousel"
 import VideoPlayer from "./VideoPlayer"
 import type { StorageItem } from "@/lib/types"
 
-const API_BASE =
-  typeof window !== "undefined"
-    ? `http://${window.location.hostname}:5000/api`
-    : "http://localhost:5000/api"
+const API_BASE = "/api"
 
 const PdfPreview = dynamic(() => import("@/components/file-manager/PdfPreview"), {
   ssr: false,

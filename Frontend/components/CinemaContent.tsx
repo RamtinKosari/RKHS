@@ -27,6 +27,7 @@ import {
   Layers,
   FileVideo,
   SortAsc,
+  Upload,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -51,6 +52,7 @@ import MediaCard from "./cinema/MediaCard"
 import MediaDetail from "./cinema/MediaDetail"
 import CollectionsPanel from "./cinema/CollectionsPanel"
 import StatsPanel from "./cinema/StatsPanel"
+import SeriesUploadDialog from "./cinema/SeriesUploadDialog"
 
 import type {
   Collection,
@@ -177,6 +179,7 @@ export default function CinemaContent() {
   const [viewMode, setViewMode] = useState<ViewMode>(() => loadViewMode())
   const [openMediaId, setOpenMediaId] = useState<string | null>(null)
   const [autoPlay, setAutoPlay] = useState(false)
+  const [seriesDialogOpen, setSeriesDialogOpen] = useState(false)
 
   // Persist view mode + library + state caches.
   useEffect(() => {
@@ -494,6 +497,14 @@ export default function CinemaContent() {
         </div>
         <div className="flex items-center gap-2">
           <Button
+            size="sm"
+            onClick={() => setSeriesDialogOpen(true)}
+            className="gap-1.5"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Add series
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             onClick={refresh}
@@ -637,6 +648,16 @@ export default function CinemaContent() {
           onRefresh={refresh}
         />
       )}
+
+      {/* Series uploader */}
+      <SeriesUploadDialog
+        open={seriesDialogOpen}
+        onOpenChange={setSeriesDialogOpen}
+        categories={categories}
+        onCreated={async () => {
+          await refresh()
+        }}
+      />
     </div>
   )
 }

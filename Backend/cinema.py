@@ -171,6 +171,208 @@ def _category_type(category: str) -> str:
     return CATEGORY_ALIASES.get(key, "other")
 
 
+# ------------------------------------------------------------------ #
+# Season / episode naming
+# ------------------------------------------------------------------ #
+#
+# Folder and episode names are extremely inconsistent in the wild, and the
+# Storage tab sanitises every folder name with ``werkzeug.utils.secure_filename``
+# — "Season 1" therefore lands on disk as "Season_1". The scanner has to
+# understand every spelling the app (or a hand-made folder) can produce,
+# otherwise a perfectly valid series is silently dropped from the library.
+
+# Persian / Arabic-Indic digits -> ASCII.
+_DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+# Words that introduce a season number.
+_SEASON_WORDS = ("season", "series", "s", "staffel", "saison", "temporada", "stagione")
+# Folder names that mean "season 0" (extras / specials).
+_SPECIAL_SEASON_NAMES = {
+    "specials", "special", "extras", "extra", "bonus", "ova", "sp", "sps",
+}
+
+# ``S01E02`` / ``s1e2`` — the most explicit form.
+_SXXEYY_RE = re.compile(r"s\d{1,2}e(\d{1,3})(?!\d)", re.IGNORECASE)
+# ``1x02`` — the anime convention.
+_XNUM_RE = re.compile(r"(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?!\d)", re.IGNORECASE)
+# ``E04`` / ``Ep 4`` / ``Episode_04`` / ``Part 3`` / ``قسمت ۳`` / ``حلقة 2``.
+_EPISODE_WORD_RE = re.compile(
+    r"(?:^|[^a-z0-9])"
+    r"(?:episode|episod|epis|ep|eps|chapter|chap|part|pt|ch|قسمت|قسم|حلقة|e)"
+    r"\s*[._\-]?\s*(\d{1,3})(?!\d)",
+    re.IGNORECASE,
+)
+# A bare number delimited by separators: ``Show - 03 - Title.mkv``.
+# Resolution / codec / year tokens are excluded so ``1080p`` or ``2019`` are
+# never mistaken for an episode number.
+_BARE_NUM_RE = re.compile(
+    r"(?:^|[\s._\-–—(\[])(\d{1,3})(?!\d)(?![\s]*[pi])",
+    re.IGNORECASE,
+)
+
+# Release tags stripped from the displayed episode title.
+_RELEASE_TAGS = (
+    r"2160p|1440p|1080[pi]|720[pi]|480[pi]|576[pi]|4k|uhd|hdr10\+?|hdr|sdr|"
+    r"10bit|8bit|x26[45]|h\.?26[45]|hevc|avc|av1|vp9|aac|ac3|eac3|dts|truehd|"
+    r"atmos|flac|opus|web[-_ ]?dl|webrip|web[-_ ]?dl|bluray|bdrip|brrip|dvdrip|"
+    r"hdtv|remux|proper|repack|internal|limited|imdb|subs?|subbed|dubbed|"
+    r"farsi|persian|english|arabic"
+)
+_RELEASE_TAG_RE = re.compile(rf"(?:\b(?:{_RELEASE_TAGS})\b)", re.IGNORECASE)
+
+
+def _normalize_words(text: str) -> str:
+    """Lowercase and collapse separators so ``Season_1`` == ``season 1``."""
+    t = (text or "").strip().lower()
+    for ch in ("_", "-", "."):
+        t = t.replace(ch, " ")
+    t = re.sub(r"\s+", " ", t)
+    return t.strip()
+
+
+def _season_info(folder_name: str) -> tuple[int, str] | None:
+    """Return ``(number, display_title)`` for a season folder name.
+
+    Accepts ``Season 1``, ``Season_1``, ``Season-1``, ``Season1``, ``S01``,
+    ``S_1``, ``Specials`` (season 0), and similar spellings. Returns ``None``
+    when the folder is not a season.
+    """
+    norm = _normalize_words(folder_name)
+    if not norm:
+        return None
+    if norm in _SPECIAL_SEASON_NAMES:
+        return 0, "Specials"
+    m = re.match(rf"^({'|'.join(_SEASON_WORDS)})\s*(\d{{1,2}})(?!\d)", norm)
+    if not m:
+        return None
+    number = int(m.group(2))
+    return number, f"Season {number}"
+
+
+def _episode_number(filename: str) -> int | None:
+    """Best-effort episode number for an arbitrary file name.
+
+    Handles ``S01E02``, ``1x02``, ``E04``, ``Episode 5``, ``Part 3``,
+    ``Show - 07 - Title.mkv`` and Persian / Arabic-Indic numerals. Returns
+    ``None`` when the name carries no usable number, in which case the
+    caller falls back to natural sort order.
+    """
+    stem = _strip_media_ext(filename)
+    norm = stem.translate(_DIGIT_MAP).lower()
+    if not norm:
+        return None
+    for regex, group in (
+        (_SXXEYY_RE, 1),
+        (_XNUM_RE, 2),
+        (_EPISODE_WORD_RE, 1),
+        (_BARE_NUM_RE, 1),
+    ):
+        m = regex.search(norm)
+        if m:
+            try:
+                return int(m.group(group))
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _natural_key(text: str) -> tuple:
+    """Digit-aware sort key so ``ep 2`` sorts before ``ep 10``."""
+    key: list[tuple[int, int, str]] = []
+    for part in re.split(r"(\d+)", (text or "").lower()):
+        if part.isdigit():
+            key.append((1, int(part), ""))
+        elif part:
+            key.append((0, 0, part))
+    return tuple(key)
+
+
+def _strip_media_ext(name: str) -> str:
+    """Remove a trailing video/subtitle extension — and only a real one.
+
+    ``os.path.splitext`` would happily strip ``.Film2Media`` off
+    ``Supernatural.S01E01.720p.Farsi.Sub.Film2Media`` and lose the release
+    group name, so the extension whitelist is checked explicitly.
+    """
+    text = os.path.basename(name or "")
+    if "." in text:
+        ext = text.rsplit(".", 1)[-1].lower()
+        if ext in _VIDEO_EXTS or ext in _SUBTITLE_EXTS or ext in _IMAGE_EXTS:
+            text = text.rsplit(".", 1)[0]
+    return text
+
+
+def _clean_episode_title(stem: str, episode_number: int | None) -> str:
+    """Turn a release-style file stem into a readable episode title."""
+    text = _strip_media_ext(stem)
+    # Drop the episode token itself (``S01E02``, ``E04``, ``Episode 5`` …).
+    text = re.sub(
+        r"(?:^|[\s._\-])s\d{1,2}e\d{1,3}(?!\d)", " ", text, flags=re.IGNORECASE
+    )
+    text = re.sub(
+        r"(?:^|[\s._\-])(?:episode|episod|epis|ep|eps|chapter|chap|part|pt|ch|قسمت|قسم|حلقة|e)"
+        r"\s*[._\-]?\s*\d{1,3}(?!\d)",
+        " ", text, flags=re.IGNORECASE,
+    )
+    # ``1x02`` — the anime episode convention.
+    text = re.sub(r"(?:^|[\s._\-])\d{1,2}x\d{1,3}(?!\d)", " ", text, flags=re.IGNORECASE)
+    # A delimited standalone number (``Show - 03 - Title``).
+    text = _BARE_NUM_RE.sub(" ", text)
+    text = _RELEASE_TAG_RE.sub(" ", text)
+    text = text.replace("_", " ").replace(".", " ").replace("-", " ")
+    text = re.sub(r"\s+", " ", text).strip(" -–—.")
+    if not text:
+        return f"Episode {episode_number}" if episode_number else "Episode"
+    return text
+
+
+def _safe_folder_name(raw: str, fallback: str = "Untitled") -> str:
+    """Sanitise a user-supplied folder name (no traversal, no separators)."""
+    name = (raw or "").strip()
+    name = name.replace("/", "-").replace("\\", "-")
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name)
+    while ".." in name:
+        name = name.replace("..", ".")
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    if not name:
+        name = fallback
+    return name[:120]
+
+
+def _series_season_dir_name(number: int) -> str:
+    """Folder name used for a season created through the API."""
+    if number == 0:
+        return "Specials"
+    return f"Season {number}"
+
+
+def _read_episodes_meta(folder: str) -> dict:
+    """Read the optional ``episodes.json`` sidecar of a series folder."""
+    raw = _read_text(os.path.join(folder, "episodes.json"))
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _episode_meta(meta: dict, season_number: int, episode_number: int) -> dict:
+    """Look up per-episode overrides in the ``episodes.json`` sidecar."""
+    seasons = meta.get("seasons")
+    if not isinstance(seasons, dict):
+        return {}
+    season = seasons.get(str(season_number))
+    if not isinstance(season, dict):
+        return {}
+    episodes = season.get("episodes")
+    if not isinstance(episodes, dict):
+        return {}
+    entry = episodes.get(str(episode_number))
+    return entry if isinstance(entry, dict) else {}
+
+
 def _probe_tools() -> tuple[bool, bool]:
     global _ffmpeg_checked, _ffmpeg_available, _ffprobe_available
     if not _ffmpeg_checked:
@@ -941,6 +1143,28 @@ def _read_text(path: str) -> str | None:
             return f.read().strip()
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _write_text_file(path: str, content: str) -> None:
+    """Write a text sidecar file, ignoring failures (the scanner tolerates them)."""
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Failed to write %s: %s", path, exc)
+
+
+def _next_episode_number(season_dir: str, season_number: int) -> int:
+    """Next free ``SxxEyy`` number inside a season folder."""
+    highest = 0
+    prefix = f"s{season_number:02d}e"
+    names = os.listdir(season_dir) if os.path.isdir(season_dir) else []
+    for name in names:
+        base = os.path.splitext(name)[0]
+        m = re.match(rf"^{prefix}(\d{{1,3}})(?:\s*\(\d+\))?$", base, re.IGNORECASE)
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return highest + 1
 
 
 def _file_safe_join(base: str, *parts: str) -> str | None:
@@ -1922,7 +2146,92 @@ def _scan_movie(item_dir: str, category: str, rel_path: str) -> dict | None:
     }
 
 
-def _scan_series(item_dir: str, category: str, rel_path: str) -> dict | None:
+def _scan_episodes(folder: str, rel: str, season_number: int, meta: dict) -> list[dict]:
+    """Build the episode list of a single season folder.
+
+    Episode numbers are detected from the file name (any spelling — see
+    :func:`_episode_number`). Files whose name carries no number keep a
+    deterministic position: they are sorted naturally by name and numbered
+    after the highest detected number.
+    """
+    entries: list[dict] = []
+    for f in _dedupe_video_files(_list_files(folder)):
+        ext = f.rsplit(".", 1)[-1].lower() if "." in f else ""
+        if ext not in _VIDEO_EXTS:
+            continue
+        stem = _strip_media_ext(f)
+        full = os.path.join(folder, f)
+        try:
+            size = os.path.getsize(full)
+        except OSError:
+            size = 0
+        probe = _probe_video(full)
+        entries.append({
+            "id": _slugify(f"{rel}-{stem}"),
+            "number": _episode_number(f),
+            "stem": stem,
+            "filename": f,
+            "path": f"{rel}/{f}".replace("\\", "/"),
+            "size": _human_size(size),
+            "sizeBytes": size,
+            "ext": ext,
+            "subtitles": _parse_subtitles(folder, stem),
+            "videoCodec": probe.get("videoCodec"),
+            "pixelFormat": probe.get("pixelFormat"),
+            "audioCodec": probe.get("audioCodec"),
+            "containerFormat": probe.get("containerFormat"),
+            "duration": probe.get("duration"),
+            "browserFriendly": probe.get("browserFriendly", ext in {"mp4", "m4v"}),
+            "playbackStrategy": probe.get("playbackStrategy", "direct" if ext in {"mp4", "m4v"} else "transcode"),
+        })
+
+    # Number the episodes that carry no detectable number, after the rest.
+    unnumbered = sorted(
+        (e for e in entries if e["number"] is None),
+        key=lambda e: _natural_key(e["stem"]),
+    )
+    next_number = max((e["number"] for e in entries if e["number"] is not None), default=0) + 1
+    for e in unnumbered:
+        e["number"] = next_number
+        next_number += 1
+
+    episodes: list[dict] = []
+    for e in sorted(entries, key=lambda e: (e["number"], _natural_key(e["stem"]))):
+        override = _episode_meta(meta, season_number, e["number"])
+        title = (override.get("title") or "").strip()
+        if not title:
+            title = _clean_episode_title(e["stem"], e["number"])
+        overview = (override.get("overview") or "").strip() or None
+        original_name = (override.get("originalName") or "").strip() or None
+        episodes.append({
+            "id": e["id"],
+            "number": e["number"],
+            "title": title,
+            "overview": overview,
+            "originalName": original_name,
+            "filename": e["filename"],
+            "path": e["path"],
+            "size": e["size"],
+            "sizeBytes": e["sizeBytes"],
+            "ext": e["ext"],
+            "subtitles": e["subtitles"],
+            "videoCodec": e["videoCodec"],
+            "pixelFormat": e["pixelFormat"],
+            "audioCodec": e["audioCodec"],
+            "containerFormat": e["containerFormat"],
+            "duration": e["duration"],
+            "browserFriendly": e["browserFriendly"],
+            "playbackStrategy": e["playbackStrategy"],
+        })
+    return episodes
+
+
+def _scan_series(
+    item_dir: str,
+    category: str,
+    rel_path: str,
+    media_type: str | None = None,
+) -> dict | None:
     """Scan a series folder with optional Season X subfolders."""
     folder_name = os.path.basename(item_dir.rstrip("/\\")) or "Untitled"
     parsed = _parse_title(folder_name)
@@ -1943,110 +2252,40 @@ def _scan_series(item_dir: str, category: str, rel_path: str) -> dict | None:
     director = _read_text(os.path.join(item_dir, "creator.txt")) or \
         _read_text(os.path.join(item_dir, "director.txt"))
     trailer = _read_text(os.path.join(item_dir, "trailer.txt"))
+    episodes_meta = _read_episodes_meta(item_dir)
 
     seasons: list[dict] = []
-    loose_files: list[dict] = []
 
-    # Look for "Season X" / "Specials" subfolders
-    season_dirs = []
-    loose_dir = []
+    # Look for "Season X" / "Specials" subfolders. Every spelling the Storage
+    # tab can produce is accepted ("Season 1", "Season_1", "S01", "S_1", …).
+    season_dirs: list[tuple[int, str, str]] = []
     for entry in _list_subdirs(item_dir):
-        if re.match(r"^(season|series|s)\s*\d+$", entry, re.IGNORECASE) or entry.lower() == "specials":
-            season_dirs.append(entry)
-        else:
-            loose_dir.append(entry)
+        info = _season_info(entry)
+        if info:
+            season_dirs.append((info[0], info[1], entry))
+    season_dirs.sort(key=lambda s: (0 if s[0] == 0 else 1, s[0]))
 
-    season_dirs.sort(key=lambda s: (
-        0 if s.lower() == "specials" else 1,
-        int(re.search(r"\d+", s).group(0)) if re.search(r"\d+", s) else 0,
-    ))
-
-    for sdir in season_dirs:
-        m = re.search(r"\d+", sdir)
-        season_num = int(m.group(0)) if m else (len(seasons) + 1)
-        if sdir.lower() == "specials":
-            season_num = 0
+    for season_num, season_title, sdir in season_dirs:
         full = os.path.join(item_dir, sdir)
         rel = f"{rel_path}/{sdir}".replace("\\", "/")
-        episodes: list[dict] = []
-        for f in _dedupe_video_files(_list_files(full)):
-                ext = f.rsplit(".", 1)[-1].lower() if "." in f else ""
-                if ext not in _VIDEO_EXTS:
-                    continue
-                m_ep = re.search(r"(?:s\d{1,2}e(\d{1,3})|e(\d{1,3})|ep?(\d{1,3})|(\d{1,3}))", f.lower())
-                ep_num = int(next((g for g in m_ep.groups() if g is not None), 0)) if m_ep else (len(episodes) + 1)
-                ep_parsed = _parse_title(os.path.splitext(f)[0])
-                ep_full = os.path.join(full, f)
-                try:
-                    size = os.path.getsize(ep_full)
-                except OSError:
-                    size = 0
-                meta = _probe_video(ep_full)
-                episodes.append({
-                    "id": _slugify(f"{rel}-{os.path.splitext(f)[0]}"),
-                    "number": ep_num,
-                    "title": ep_parsed["title"],
-                    "filename": f,
-                    "path": f"{rel}/{f}".replace("\\", "/"),
-                    "size": _human_size(size),
-                    "sizeBytes": size,
-                    "ext": ext,
-                    "subtitles": _parse_subtitles(full, os.path.splitext(f)[0]),
-                    "videoCodec": meta.get("videoCodec"),
-                    "pixelFormat": meta.get("pixelFormat"),
-                    "audioCodec": meta.get("audioCodec"),
-                    "containerFormat": meta.get("containerFormat"),
-                    "duration": meta.get("duration"),
-                    "browserFriendly": meta.get("browserFriendly", ext in {"mp4", "m4v"}),
-                    "playbackStrategy": meta.get("playbackStrategy", "direct" if ext in {"mp4", "m4v"} else "transcode"),
-                })
+        episodes = _scan_episodes(full, rel, season_num, episodes_meta)
         if episodes:
-            episodes.sort(key=lambda e: e["number"])
             seasons.append({
                 "number": season_num,
-                "title": sdir,
+                "title": season_title,
                 "path": rel,
                 "episodes": episodes,
             })
 
     # Files directly in the series folder become Season 1 if no season subfolders exist
     if not seasons:
-        for f in _dedupe_video_files(_list_files(item_dir)):
-            ext = f.rsplit(".", 1)[-1].lower() if "." in f else ""
-            if ext not in _VIDEO_EXTS:
-                continue
-            try:
-                size = os.path.getsize(os.path.join(item_dir, f))
-            except OSError:
-                size = 0
-            base = os.path.splitext(f)[0]
-            full = os.path.join(item_dir, f)
-            meta = _probe_video(full)
-            loose_files.append({
-                "id": _slugify(f"{rel_path}-{base}"),
-                "number": len(loose_files) + 1,
-                "title": _parse_title(base)["title"],
-                "filename": f,
-                "path": f"{rel_path}/{f}".replace("\\", "/"),
-                "size": _human_size(size),
-                "sizeBytes": size,
-                "ext": ext,
-                "subtitles": _parse_subtitles(item_dir, base),
-                "videoCodec": meta.get("videoCodec"),
-                "pixelFormat": meta.get("pixelFormat"),
-                "audioCodec": meta.get("audioCodec"),
-                "containerFormat": meta.get("containerFormat"),
-                "duration": meta.get("duration"),
-                "browserFriendly": meta.get("browserFriendly", ext in {"mp4", "m4v"}),
-                "playbackStrategy": meta.get("playbackStrategy", "direct" if ext in {"mp4", "m4v"} else "transcode"),
-            })
-        if loose_files:
-            loose_files.sort(key=lambda e: e["number"])
+        loose = _scan_episodes(item_dir, rel_path, 1, episodes_meta)
+        if loose:
             seasons.append({
                 "number": 1,
                 "title": "Season 1",
                 "path": rel_path,
-                "episodes": loose_files,
+                "episodes": loose,
             })
 
     if not seasons:
@@ -2058,7 +2297,7 @@ def _scan_series(item_dir: str, category: str, rel_path: str) -> dict | None:
         "title": parsed["title"],
         "originalTitle": parsed["title"],
         "year": parsed["year"],
-        "type": _category_type(category) if category else "series",
+        "type": media_type or (_category_type(category) if category else "series"),
         "category": category,
         "path": rel_path,
         "poster": poster,
@@ -2178,12 +2417,31 @@ def scan_library(upload_folder: str, roots: Iterable[str]) -> list[dict]:
             cat_type = _category_type(category)
 
             sub_items = _list_subdirs(category_abs)
+
+            # A show may be dropped straight into the root (or into a folder
+            # whose children are only season folders). Detect that shape by
+            # structure instead of by folder name.
+            if sub_items and all(_season_info(e) for e in sub_items) \
+                    and not _list_files(category_abs):
+                item = _scan_series(category_abs, root_cat, category_rel, media_type="series")
+                if item:
+                    items.append(item)
+                    continue
+
             if sub_items:
                 for item_dir_name in sub_items:
                     item_dir_abs = os.path.join(category_abs, item_dir_name)
                     item_dir_rel = f"{category_rel}/{item_dir_name}".replace("\\", "/")
-                    if cat_type == "series":
-                        item = _scan_series(item_dir_abs, category, item_dir_rel)
+                    # Season folders make an item a series no matter what the
+                    # parent category is called.
+                    has_seasons = any(_season_info(e) for e in _list_subdirs(item_dir_abs))
+                    if cat_type == "series" or has_seasons:
+                        item = _scan_series(
+                            item_dir_abs,
+                            category,
+                            item_dir_rel,
+                            media_type="series" if has_seasons else None,
+                        )
                     else:
                         item = _scan_movie(item_dir_abs, category, item_dir_rel)
                     if item:
@@ -3128,6 +3386,355 @@ def make_blueprint(get_upload_folder, get_roots=None) -> Blueprint:
     def serve_screenshot(media_id):
         """Deprecated alias — kept for back-compat. Prefer ``GET /screenshots/<id>?name=``."""
         return list_or_serve_screenshot(media_id)
+
+    # ------------------ Series management ------------------
+
+    def _cinema_roots_abs() -> list[str]:
+        out: list[str] = []
+        for root_rel in roots_getter() or _DEFAULT_ROOTS:
+            root_abs = _file_safe_join(get_upload_folder(), root_rel.replace("\\", "/"))
+            if root_abs and os.path.isdir(root_abs):
+                out.append(root_abs)
+        return out
+
+    def _primary_cinema_root() -> str | None:
+        roots = _cinema_roots_abs()
+        return roots[0] if roots else None
+
+    def _resolve_cinema_dir(rel_path: str) -> str | None:
+        """Resolve an uploads-relative path to a directory inside a cinema root."""
+        rel = (rel_path or "").replace("\\", "/").strip("/")
+        if not rel:
+            return None
+        candidate = _file_safe_join(get_upload_folder(), *rel.split("/"))
+        if not candidate or not os.path.isdir(candidate):
+            return None
+        for root_abs in _cinema_roots_abs():
+            try:
+                if os.path.commonpath([root_abs, candidate]) == root_abs:
+                    return candidate
+            except ValueError:
+                continue
+        return None
+
+    def _rel_to_uploads(abs_path: str) -> str | None:
+        try:
+            rel = os.path.relpath(abs_path, get_upload_folder())
+        except ValueError:
+            return None
+        return "" if rel == "." else rel.replace("\\", "/")
+
+    def _json_field(name: str, fallback):
+        raw = request.form.get(name)
+        if not raw:
+            return fallback
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return fallback
+
+    def _write_episode_meta(
+        series_dir: str,
+        season_number: int,
+        episode_number: int,
+        entry: dict,
+    ) -> None:
+        """Merge an entry into the ``episodes.json`` sidecar of a series."""
+        meta = _read_episodes_meta(series_dir)
+        seasons = meta.get("seasons")
+        if not isinstance(seasons, dict):
+            seasons = {}
+            meta["seasons"] = seasons
+        season = seasons.get(str(season_number))
+        if not isinstance(season, dict):
+            season = {}
+            seasons[str(season_number)] = season
+        episodes = season.get("episodes")
+        if not isinstance(episodes, dict):
+            episodes = {}
+            season["episodes"] = episodes
+        key = str(episode_number)
+        current = episodes.get(key)
+        if not isinstance(current, dict):
+            current = {}
+        for k, v in entry.items():
+            if v not in (None, ""):
+                current[k] = v
+        episodes[key] = current
+        try:
+            with open(
+                os.path.join(series_dir, "episodes.json"), "w", encoding="utf-8"
+            ) as fh:
+                json.dump(meta, fh, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "Failed to write episodes.json: %s", exc
+            )
+
+    def _write_sidecars(folder: str, meta: dict) -> None:
+        """Write the optional metadata sidecar files the scanner reads."""
+        synopsis = str(meta.get("synopsis") or "").strip()
+        if synopsis:
+            _write_text_file(os.path.join(folder, "synopsis.txt"), synopsis)
+        genres = meta.get("genres")
+        if isinstance(genres, (list, tuple)):
+            genres = ", ".join(str(g).strip() for g in genres if str(g).strip())
+        genres = str(genres or "").strip()
+        if genres:
+            _write_text_file(os.path.join(folder, "genres.txt"), genres)
+        rating = meta.get("rating")
+        if rating not in (None, ""):
+            try:
+                _write_text_file(os.path.join(folder, "rating.txt"), str(float(rating)))
+            except (TypeError, ValueError):
+                pass
+        cast = meta.get("cast")
+        if isinstance(cast, (list, tuple)):
+            cast = ", ".join(str(c).strip() for c in cast if str(c).strip())
+        cast = str(cast or "").strip()
+        if cast:
+            _write_text_file(os.path.join(folder, "cast.txt"), cast)
+        creator = str(meta.get("creator") or meta.get("director") or "").strip()
+        if creator:
+            _write_text_file(os.path.join(folder, "creator.txt"), creator)
+        trailer = str(meta.get("trailer") or "").strip()
+        if trailer:
+            _write_text_file(os.path.join(folder, "trailer.txt"), trailer)
+
+    @bp.post("/series")
+    def create_series():
+        """Create a series folder (and its season folders) on disk.
+
+        Form fields:
+          - ``title``    : show title (required) — becomes the folder name
+          - ``category`` : category folder under the cinema root (default "Series")
+          - ``type``     : optional media-type override (movie / series / …)
+          - ``seasons``  : optional JSON array of ``{"number": 1}`` entries
+          - ``metadata`` : optional JSON object (synopsis, genres, rating, cast,
+                           creator, trailer)
+          - ``poster``   : optional poster image
+
+        Episode files are uploaded afterwards through
+        ``POST /api/cinema/series/episodes`` so every file is sent on its own
+        request and can report progress.
+        """
+        root_abs = _primary_cinema_root()
+        if not root_abs:
+            return jsonify({"error": "Cinema root folder is missing on disk"}), 404
+
+        raw_title = (request.form.get("title") or "").strip()
+        if not raw_title:
+            return jsonify({"error": "Series title is required"}), 400
+        title = _safe_folder_name(raw_title, "Untitled Series")
+        category = _safe_folder_name(request.form.get("category") or "Series", "Series")
+        if category.lower() in {"cinema", "videos", "video", "root"}:
+            category = "Series"
+
+        series_abs = _file_safe_join(root_abs, category, title)
+        if not series_abs:
+            return jsonify({"error": "Invalid series name"}), 400
+        created = not os.path.isdir(series_abs)
+        try:
+            os.makedirs(series_abs, exist_ok=True)
+        except OSError as exc:
+            return jsonify({"error": f"Failed to create folder: {exc}"}), 500
+
+        seasons: list[dict] = []
+        specs = _json_field("seasons", [])
+        if isinstance(specs, list):
+            for spec in specs:
+                if not isinstance(spec, dict):
+                    continue
+                try:
+                    number = int(spec.get("number"))
+                except (TypeError, ValueError):
+                    continue
+                if number < 0 or number > 99:
+                    continue
+                dir_name = _series_season_dir_name(number)
+                try:
+                    os.makedirs(os.path.join(series_abs, dir_name), exist_ok=True)
+                except OSError as exc:
+                    return jsonify({"error": f"Failed to create season: {exc}"}), 500
+                seasons.append({"number": number, "title": dir_name})
+
+        meta = _json_field("metadata", {})
+        if isinstance(meta, dict):
+            _write_sidecars(series_abs, meta)
+
+        poster = request.files.get("poster")
+        if poster and poster.filename:
+            ext = secure_filename(poster.filename).rsplit(".", 1)[-1].lower() \
+                if "." in poster.filename else ""
+            if ext in _IMAGE_EXTS:
+                try:
+                    poster.save(os.path.join(series_abs, f"poster.{ext}"))
+                except OSError as exc:
+                    return jsonify({"error": f"Failed to save poster: {exc}"}), 500
+
+        rel = _rel_to_uploads(series_abs) or ""
+        return jsonify({
+            "ok": True,
+            "created": created,
+            "mediaId": _slugify(rel),
+            "path": rel,
+            "category": category,
+            "title": title,
+            "seasons": seasons,
+        })
+
+    @bp.post("/series/episodes")
+    def add_series_episodes():
+        """Add one or more episode files to a season of a series.
+
+        Form fields:
+          - ``path``     : series folder path relative to the uploads root
+          - ``season``   : season number (1-based, ``0`` = Specials)
+          - ``number``   : explicit episode number (optional — auto-assigned)
+          - ``title``    : optional episode title
+          - ``overview`` : optional episode description
+          - ``file``     : the video file (repeat the field for several files)
+
+        Files are stored as ``SxxEyy.<ext>`` inside the season folder so the
+        episode order never depends on the uploaded file names. The original
+        name and the supplied title are stored in ``episodes.json``.
+        """
+        series_dir = _resolve_cinema_dir(request.form.get("path") or "")
+        if not series_dir:
+            return jsonify({"error": "Series folder not found on disk"}), 404
+
+        try:
+            season_number = int(request.form.get("season") or 1)
+        except (TypeError, ValueError):
+            season_number = 1
+        if season_number < 0 or season_number > 99:
+            return jsonify({"error": "Invalid season number"}), 400
+
+        season_dir_name = _series_season_dir_name(season_number)
+        season_abs = os.path.join(series_dir, season_dir_name)
+        try:
+            os.makedirs(season_abs, exist_ok=True)
+        except OSError as exc:
+            return jsonify({"error": f"Failed to create season folder: {exc}"}), 500
+
+        uploads = request.files.getlist("files") or request.files.getlist("file")
+        if not uploads:
+            single = request.files.get("file")
+            if single is not None:
+                uploads = [single]
+        uploads = [u for u in uploads if u and u.filename]
+        if not uploads:
+            return jsonify({"error": "No files provided"}), 400
+
+        title = (request.form.get("title") or "").strip()
+        overview = (request.form.get("overview") or "").strip()
+        try:
+            explicit_number = int(request.form.get("number"))
+        except (TypeError, ValueError):
+            explicit_number = None
+
+        saved: list[dict] = []
+        skipped: list[str] = []
+        next_number = _next_episode_number(season_abs, season_number)
+
+        for upload in uploads:
+            original = os.path.basename(upload.filename)
+            ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+            if ext not in _VIDEO_EXTS:
+                skipped.append(original)
+                continue
+            if explicit_number is not None:
+                number = explicit_number
+            else:
+                number = next_number
+                next_number += 1
+            stem = f"S{season_number:02d}E{number:02d}"
+            dest = os.path.join(season_abs, f"{stem}.{ext}")
+            counter = 1
+            while os.path.exists(dest):
+                dest = os.path.join(season_abs, f"{stem} ({counter}).{ext}")
+                counter += 1
+            try:
+                upload.save(dest)
+            except OSError as exc:
+                return jsonify({"error": f"Failed to write file: {exc}"}), 500
+            saved.append({
+                "filename": os.path.basename(dest),
+                "number": number,
+                "originalName": original,
+            })
+            _write_episode_meta(
+                series_dir,
+                season_number,
+                number,
+                {
+                    "title": title or _clean_episode_title(original, number),
+                    "overview": overview,
+                    "originalName": original,
+                },
+            )
+
+        if not saved:
+            return jsonify({
+                "error": "No supported video files were provided",
+                "skipped": skipped,
+            }), 400
+
+        rel = _rel_to_uploads(season_abs) or ""
+        return jsonify({
+            "ok": True,
+            "saved": saved,
+            "skipped": skipped,
+            "path": rel,
+            "season": season_number,
+        })
+
+    @bp.post("/series/episodes/meta")
+    def update_series_episode_meta():
+        """Update the title / overview of a single episode."""
+        series_dir = _resolve_cinema_dir(request.form.get("path") or "")
+        if not series_dir:
+            return jsonify({"error": "Series folder not found on disk"}), 404
+        try:
+            season_number = int(request.form.get("season") or 1)
+            episode_number = int(request.form.get("number") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid season / episode number"}), 400
+        entry = {
+            "title": (request.form.get("title") or "").strip(),
+            "overview": (request.form.get("overview") or "").strip(),
+        }
+        _write_episode_meta(series_dir, season_number, episode_number, entry)
+        return jsonify({"ok": True})
+
+    @bp.delete("/series/episodes")
+    def delete_series_episode():
+        """Delete a single episode file from a season."""
+        series_dir = _resolve_cinema_dir(request.form.get("path") or request.args.get("path") or "")
+        if not series_dir:
+            return jsonify({"error": "Series folder not found on disk"}), 404
+        try:
+            season_number = int(request.form.get("season") or request.args.get("season") or 1)
+            episode_number = int(request.form.get("number") or request.args.get("number") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid season / episode number"}), 400
+        season_abs = os.path.join(series_dir, _series_season_dir_name(season_number))
+        if not os.path.isdir(season_abs):
+            return jsonify({"error": "Season folder not found"}), 404
+        stem = f"S{season_number:02d}E{episode_number:02d}"
+        removed = None
+        for name in sorted(os.listdir(season_abs)):
+            base = os.path.splitext(name)[0]
+            if base == stem or re.match(rf"^{re.escape(stem)} \(\d+\)$", base):
+                try:
+                    os.remove(os.path.join(season_abs, name))
+                    removed = name
+                    break
+                except OSError as exc:
+                    return jsonify({"error": f"Failed to delete: {exc}"}), 500
+        if not removed:
+            return jsonify({"error": "Episode file not found"}), 404
+        return jsonify({"ok": True, "removed": removed})
 
     @bp.get("/state")
     def get_state():

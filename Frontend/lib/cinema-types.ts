@@ -47,6 +47,10 @@ export interface Episode {
   id: string
   number: number
   title: string
+  /** Optional description (from the series' ``episodes.json`` sidecar). */
+  overview?: string | null
+  /** The name the file had when it was uploaded. */
+  originalName?: string | null
   filename: string
   path: string
   size: string

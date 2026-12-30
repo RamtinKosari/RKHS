@@ -39,6 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
+import { apiUrl } from "@/lib/api"
 
 import type { BookItem, BookState, ReadStatus } from "@/lib/bookshelf-types"
 import { STATUS_LABEL, STATUS_OPTIONS } from "@/lib/bookshelf-storage"
@@ -613,7 +614,7 @@ function CoverUploader({
       const fd = new FormData()
       fd.set("file", file)
       const res = await fetch(
-        `/api/bookshelf/cover/${encodeURIComponent(bookId)}`,
+        apiUrl(`/api/bookshelf/cover/${encodeURIComponent(bookId)}`, { absolute: true }),
         { method: "POST", body: fd }
       )
       if (!res.ok) {
