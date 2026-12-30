@@ -1,0 +1,4 @@
+pypdf>=5,<7
+Markdown>=3.6,<4
+Pillow>=10,<13
+markdownify>=1,<2

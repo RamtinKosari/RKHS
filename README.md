@@ -472,6 +472,12 @@ scanner just re-reads the filesystem.
 | GET    | `/export?format=json\|csv\|md` | Download metadata export                    |
 | GET    | `/health`                   | Root existence + pypdf availability            |
 
+## Utilities
+
+The [Text & Documents tools](UTILITIES_DOCUMENTS.md) include Markdown editing,
+PDF processing, OCR, text transformation, conversion and offline translation.
+See the linked guide for optional dependencies and usage.
+
 ## Notes
 
 - This project is intended for **trusted local networks**.

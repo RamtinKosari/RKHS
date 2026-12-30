@@ -8,6 +8,7 @@ from werkzeug.utils import secure_filename
 
 from cinema import make_blueprint as make_cinema_blueprint
 from bookshelf import make_blueprint as make_bookshelf_blueprint
+from utilities_documents import make_blueprint as make_documents_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -35,6 +36,7 @@ BOOKSHELF_ROOTS = ("Documents/Bookshelf",)
 app.register_blueprint(
     make_bookshelf_blueprint(lambda: UPLOAD_FOLDER, lambda: BOOKSHELF_ROOTS)
 )
+app.register_blueprint(make_documents_blueprint())
 
 
 def load_passwords():
@@ -62,15 +64,15 @@ def secure_path(relative_path):
     """Resolve a relative path safely under UPLOAD_FOLDER. Returns None if invalid."""
     if not relative_path:
         return UPLOAD_FOLDER
-    # Normalize separators
     relative_path = relative_path.replace("\\", "/")
-    parts = relative_path.split("/")
-    safe_parts = [secure_filename(part) for part in parts if part and part not in (".", "..")]
-    if not safe_parts:
-        return UPLOAD_FOLDER
-    full_path = os.path.abspath(os.path.join(UPLOAD_FOLDER, *safe_parts))
-    # Ensure resolved path is still inside UPLOAD_FOLDER
-    if os.path.commonpath([UPLOAD_FOLDER, full_path]) != UPLOAD_FOLDER:
+    parts = [part for part in relative_path.split("/") if part]
+    # Preserve names returned by the directory listing, including spaces and
+    # Unicode. Reject traversal and internal dotfiles instead of rewriting them.
+    if relative_path.startswith("/") or any(part.startswith(".") or "\0" in part for part in parts):
+        return None
+    full_path = os.path.abspath(os.path.join(UPLOAD_FOLDER, *parts))
+    root = os.path.realpath(UPLOAD_FOLDER)
+    if os.path.commonpath([root, os.path.realpath(full_path)]) != root:
         return None
     return full_path
 

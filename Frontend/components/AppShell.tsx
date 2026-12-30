@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { HardDrive, Music, LayoutDashboard, Film, BookOpen } from "lucide-react"
+import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
@@ -10,8 +10,9 @@ import FileManagerContent from "./FileManagerContent"
 import MusicPlayerContent from "./MusicPlayerContent"
 import CinemaContent from "./CinemaContent"
 import BookshelfContent from "./BookshelfContent"
+import UtilitiesContent from "./UtilitiesContent"
 
-type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "dashboard"
+type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "dashboard"
 
 export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
@@ -20,19 +21,19 @@ export default function AppShell() {
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-50 border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 shrink-0">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-700 dark:from-zinc-100 dark:to-zinc-400 flex items-center justify-center shadow-sm">
               <span className="text-xs font-bold text-white dark:text-zinc-900">RK</span>
             </div>
-            <div>
+            <div className="hidden md:block">
               <h1 className="text-sm font-semibold tracking-tight">RKHS Home Server</h1>
               <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Ramtin Kosari Services</p>
             </div>
           </div>
 
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AppTab)} className="w-fit">
-            <TabsList variant="line" className="h-9 bg-transparent">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AppTab)} className="w-fit min-w-0 overflow-x-auto">
+            <TabsList variant="line" className="h-9 bg-transparent w-max">
               <TabsTrigger value="storage" className="gap-2 px-3 text-xs">
                 <HardDrive className="w-4 h-4" />
                 <span className="hidden sm:inline">Storage</span>
@@ -49,6 +50,10 @@ export default function AppShell() {
                 <BookOpen className="w-4 h-4" />
                 <span className="hidden sm:inline">Bookshelf</span>
               </TabsTrigger>
+              <TabsTrigger value="utilities" className="gap-2 px-3 text-xs" aria-label="Utilities">
+                <Wrench className="w-4 h-4" />
+                <span className="hidden sm:inline">Utilities</span>
+              </TabsTrigger>
               <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
@@ -59,6 +64,7 @@ export default function AppShell() {
             <TabsContent value="music" className="mt-0 hidden" />
             <TabsContent value="cinema" className="mt-0 hidden" />
             <TabsContent value="bookshelf" className="mt-0 hidden" />
+            <TabsContent value="utilities" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
         </div>
@@ -112,6 +118,11 @@ export default function AppShell() {
             }
           >
             <BookshelfContent />
+          </ErrorBoundary>
+        )}
+        {activeTab === "utilities" && (
+          <ErrorBoundary fallback={<p className="text-sm text-zinc-500">Utilities could not load. Please reload the page.</p>}>
+            <UtilitiesContent />
           </ErrorBoundary>
         )}
         {activeTab === "dashboard" && (

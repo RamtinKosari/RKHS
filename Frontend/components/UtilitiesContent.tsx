@@ -1,0 +1,117 @@
+"use client"
+
+import { useEffect, useMemo, useState } from "react"
+import { ArrowLeft, FileCode2, FileText, Languages, ScanText, Search, Star, TextCursorInput, Wrench, type LucideIcon } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { cn } from "@/lib/utils"
+import { DOCUMENT_API, type DocumentCapabilities } from "@/lib/utilities-documents"
+import { PdfTool, OcrTool } from "./utilities/DocumentTools"
+import { MarkdownTool, TextTool, ConverterTool, TranslatorTool } from "./utilities/TextTools"
+
+type ToolId = "markdown" | "pdf" | "ocr" | "text" | "convert" | "translate"
+type Tool = { id: ToolId; name: string; description: string; icon: LucideIcon; color: string }
+const TOOLS: Tool[] = [
+  { id: "markdown", name: "Markdown editor", description: "Write with live preview, import and export documents.", icon: FileCode2, color: "text-sky-500 bg-sky-500/10" },
+  { id: "pdf", name: "PDF tools", description: "Merge, split, extract, reorder, rotate and read PDF text.", icon: FileText, color: "text-rose-500 bg-rose-500/10" },
+  { id: "ocr", name: "OCR", description: "Extract text from images and scanned PDF pages.", icon: ScanText, color: "text-amber-500 bg-amber-500/10" },
+  { id: "text", name: "Text toolkit", description: "Count, clean, sort and transform text.", icon: TextCursorInput, color: "text-emerald-500 bg-emerald-500/10" },
+  { id: "convert", name: "Document converter", description: "Convert between plain text, Markdown and HTML.", icon: FileCode2, color: "text-violet-500 bg-violet-500/10" },
+  { id: "translate", name: "Offline translator", description: "Translate text using the server’s installed Argos models.", icon: Languages, color: "text-indigo-500 bg-indigo-500/10" },
+]
+const PREFS = "rkhs-utilities-documents"
+
+export default function UtilitiesContent() {
+  const [active, setActive] = useState<ToolId | null>(null)
+  const [query, setQuery] = useState("")
+  const [view, setView] = useState<"all" | "favorites" | "recent">("all")
+  const [favorites, setFavorites] = useState<ToolId[]>([])
+  const [recent, setRecent] = useState<ToolId[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [capabilities, setCapabilities] = useState<DocumentCapabilities | null>(null)
+  const [connectionError, setConnectionError] = useState("")
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(PREFS) ?? "{}")
+        const valid = (values: unknown): ToolId[] => Array.isArray(values) ? values.filter((id) => TOOLS.some((t) => t.id === id)) : []
+        setFavorites(valid(saved.favorites)); setRecent(valid(saved.recent))
+      } catch { /* use defaults */ }
+      setLoaded(true)
+    })
+    fetch(`${DOCUMENT_API}/capabilities`).then((r) => {
+      if (!r.ok) throw new Error()
+      return r.json()
+    }).then(setCapabilities).catch(() => setConnectionError("Document server is unavailable. Check the backend connection."))
+  }, [])
+  useEffect(() => {
+    if (loaded) try { localStorage.setItem(PREFS, JSON.stringify({ favorites, recent })) } catch { /* storage unavailable */ }
+  }, [favorites, recent, loaded])
+  function openTool(id: ToolId) {
+    setActive(id)
+    setRecent((prev) => [id, ...prev.filter((item) => item !== id)].slice(0, 12))
+  }
+  function toggleFavorite(id: ToolId) {
+    setFavorites((prev) => prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id])
+  }
+  const visible = useMemo(() => {
+    const order = view === "recent" ? recent : view === "favorites" ? favorites : TOOLS.map((t) => t.id)
+    return order.flatMap((id) => {
+      const tool = TOOLS.find((t) => t.id === id)
+      return tool && `${tool.name} ${tool.description}`.toLowerCase().includes(query.trim().toLowerCase()) ? [tool] : []
+    })
+  }, [view, recent, favorites, query])
+  const tool = TOOLS.find((t) => t.id === active)
+
+  return <div className="mx-auto max-w-6xl space-y-6">
+    {tool ? <>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" onClick={() => setActive(null)}><ArrowLeft /> Utilities</Button>
+        <span className="text-sm text-zinc-500">Text &amp; Documents</span>
+      </div>
+      <div className="flex items-center gap-3">
+        <div className={cn("rounded-xl p-3", tool.color)}><tool.icon className="size-6" /></div>
+        <div><h1 className="text-2xl font-semibold tracking-tight">{tool.name}</h1><p className="text-sm text-zinc-500">{tool.description}</p></div>
+        <Button variant="ghost" size="icon" className="ml-auto" aria-label="Toggle favorite" aria-pressed={favorites.includes(tool.id)}
+          onClick={() => toggleFavorite(tool.id)}><Star className={cn(favorites.includes(tool.id) && "fill-amber-400 text-amber-400")} /></Button>
+      </div>
+      {connectionError && ["pdf", "ocr", "convert", "translate"].includes(tool.id) && <p role="alert" className="text-sm text-red-500">{connectionError}</p>}
+      {active === "markdown" && <MarkdownTool />}
+      {active === "pdf" && <PdfTool capabilities={capabilities} />}
+      {active === "ocr" && <OcrTool capabilities={capabilities} />}
+      {active === "text" && <TextTool />}
+      {active === "convert" && <ConverterTool />}
+      {active === "translate" && <TranslatorTool />}
+    </> : <>
+      <div className="space-y-2">
+        <div className="flex items-center gap-3"><div className="rounded-xl bg-zinc-900 p-3 text-white dark:bg-zinc-100 dark:text-zinc-900"><Wrench className="size-6" /></div>
+          <div><h1 className="text-3xl font-semibold tracking-tight">Utilities</h1><p className="text-sm text-zinc-500">Tools for your home server workspace.</p></div>
+        </div>
+      </div>
+      <section className="space-y-4">
+        <div><h2 className="text-xl font-semibold">Text &amp; Documents</h2><p className="text-sm text-zinc-500">Write, convert and work with documents.</p></div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-48 flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-500" />
+            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search document tools…" className="pl-9" /></div>
+          <div className="flex rounded-lg border p-1">
+            {(["all", "favorites", "recent"] as const).map((v) => <Button key={v} size="sm" variant={view === v ? "secondary" : "ghost"}
+              onClick={() => setView(v)} className="capitalize">{v}</Button>)}
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {visible.map((t) => <div key={t.id} className="relative rounded-xl border bg-white dark:bg-zinc-900 transition-colors hover:border-zinc-400">
+            <button className="w-full h-full rounded-xl p-5 text-left space-y-3 focus-visible:outline-2" onClick={() => openTool(t.id)}>
+              <div className={cn("inline-flex rounded-lg p-2.5", t.color)}><t.icon className="size-5" /></div>
+              <div><h3 className="font-semibold">{t.name}</h3><p className="mt-1 text-sm text-zinc-500">{t.description}</p></div>
+            </button>
+            <Button className="absolute right-3 top-3" size="icon-sm" variant="ghost" aria-label={`Favorite ${t.name}`}
+              aria-pressed={favorites.includes(t.id)} onClick={() => toggleFavorite(t.id)}>
+              <Star className={cn(favorites.includes(t.id) && "fill-amber-400 text-amber-400")} />
+            </Button>
+          </div>)}
+        </div>
+        {!visible.length && <p className="rounded-lg border border-dashed p-6 text-sm text-zinc-500">No tools here yet. Try another view or search.</p>}
+      </section>
+    </>}
+  </div>
+}

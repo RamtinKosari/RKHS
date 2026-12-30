@@ -3,3 +3,4 @@ Backend/uploads/
 __pycache__/
 *.py[cod]
 /.local/translation/
+/.local/utilities/
