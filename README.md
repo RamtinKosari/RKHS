@@ -487,6 +487,9 @@ placeholder text and color palettes.
 The [Calculators guide](CALCULATORS.md) covers math, conversions, finance and
 date calculations.
 
+The [Server Tools guide](SERVER_TOOLS.md) covers monitoring, diagnostics and
+backend configuration.
+
 ## Notes
 
 - This project is intended for **trusted local networks**.

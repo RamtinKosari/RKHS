@@ -10,6 +10,7 @@ from cinema import make_blueprint as make_cinema_blueprint
 from bookshelf import make_blueprint as make_bookshelf_blueprint
 from utilities_documents import make_blueprint as make_documents_blueprint
 from utilities_developer import make_blueprint as make_developer_blueprint
+from utilities_server import make_blueprint as make_server_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -39,6 +40,7 @@ app.register_blueprint(
 )
 app.register_blueprint(make_documents_blueprint())
 app.register_blueprint(make_developer_blueprint())
+app.register_blueprint(make_server_blueprint(lambda: UPLOAD_FOLDER))
 
 
 def load_passwords():
