@@ -481,6 +481,9 @@ See the linked guide for optional dependencies and usage.
 The [Developer Tools guide](DEVELOPER_TOOLS.md) covers encoders, formatters,
 inspection tools and the HTTP tester's server allowlist.
 
+The [Generators guide](GENERATORS.md) covers passwords, random data, QR codes,
+placeholder text and color palettes.
+
 ## Notes
 
 - This project is intended for **trusted local networks**.

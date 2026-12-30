@@ -230,7 +230,7 @@ function HashTool() {
   </div>
 }
 
-function UuidTool() {
+export function UuidTool() {
   const [count, setCount] = useState("1")
   const [result, setResult] = useState("")
   const [error, setError] = useState("")
