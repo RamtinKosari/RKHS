@@ -1,11 +1,12 @@
 "use client"
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X, Languages } from "lucide-react"
+import { Check, Copy, Download, File, FileText, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, UserRound, X, Languages } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import ChatTranslation from "./ChatTranslation"
+import ChatMarkdown from "./ChatMarkdown"
 import { analyzeVoice, LiveDictation, PendingVoice, SpeechTranscript, VoicePlayer, VoiceRecorder, type VoiceInfo } from "./ChatVoice"
 import { createCrypto, decryptFile, decryptMessage, encryptFile, encryptText, newFileId, unlockCrypto, derivePassword, type FileSecret, type Keyring } from "@/lib/chat-crypto"
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
@@ -37,6 +38,7 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
   const [error, setError] = useState("")
   const [downloading, setDownloading] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [markdownText, setMarkdownText] = useState<string | null>(null)
   const [seek, setSeek] = useState<{ time: number } | null>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
   const itemRef = useRef(item)
@@ -48,7 +50,8 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
     }
   }, [seek, url])
   const image = item.mime.startsWith("image/")
-  const media = image || item.mime.startsWith("video/") || item.mime.startsWith("audio/")
+  const markdown = /\.(md|markdown|mdown)$/i.test(item.name) || item.mime === "text/markdown"
+  const media = image || markdown || item.mime.startsWith("video/") || item.mime.startsWith("audio/")
   useEffect(() => {
     if (!image || !ref.current || typeof IntersectionObserver === "undefined") return
     const observer = new IntersectionObserver(([entry]) => {
@@ -62,10 +65,14 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
     const controller = new AbortController()
     let objectUrl = ""
     chatFile(room, item.id, token, true, controller.signal).then((blob) => itemRef.current.secret && ring ? decryptFile(room, ring, itemRef.current, blob) : blob).then((blob) => {
+      if (markdown) {
+        if (blob.size > 1024 * 1024) throw new Error("Markdown preview is limited to 1 MB.")
+        return blob.text().then((text) => { if (!controller.signal.aborted) setMarkdownText(text) })
+      }
       if (!controller.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
     }).catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Preview unavailable.") })
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl("") }
-  }, [room, item.id, item.secret?.keyId, item.secret?.fileId, item.mime, token, media, open, ring])
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl(""); setMarkdownText(null) }
+  }, [room, item.id, item.secret?.keyId, item.secret?.fileId, item.mime, token, media, markdown, open, ring])
   async function download() {
     setDownloading(true); setError("")
     try {
@@ -77,13 +84,14 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
   }
   return <div ref={ref} className="space-y-2 rounded-xl border bg-background/50 p-2.5">
     <div className="flex items-center gap-2">
-      {image ? <ImageIcon className="size-4 shrink-0 text-muted-foreground" /> : <File className="size-4 shrink-0 text-muted-foreground" />}
+      {markdown ? <FileText className="size-4 shrink-0 text-muted-foreground" /> : image ? <ImageIcon className="size-4 shrink-0 text-muted-foreground" /> : <File className="size-4 shrink-0 text-muted-foreground" />}
       <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.name}</p><p className="text-xs text-muted-foreground">{chatSize(item.size)}</p></div>
       {media && <Button variant="ghost" size="sm" onClick={() => setOpen(!open)}>{open ? "Hide" : "Preview"}</Button>}
       <Button variant="ghost" size="icon-sm" aria-label={`Download ${item.name}`} disabled={downloading} onClick={() => void download()}><Download /></Button>
     </div>
-    {open && !url && !error && <p className="text-xs text-muted-foreground">Loading preview…</p>}
+    {open && !url && markdownText === null && !error && <p className="text-xs text-muted-foreground">Loading preview…</p>}
     {/* Authenticated media is loaded as a local blob after the user requests it. */}
+    {markdownText !== null && <div className="max-h-96 overflow-auto rounded-lg bg-background p-3"><ChatMarkdown text={markdownText} /></div>}
     {url && image && <button type="button" onClick={() => setExpanded(true)} aria-label={`Expand ${item.name}`}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></button>}
@@ -108,28 +116,6 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
   </div>
 }
 
-function MessageText({ text }: { text: string }) {
-  const [copied, setCopied] = useState<number | null>(null)
-  // Fenced blocks are rendered as text, so source code cannot execute as HTML.
-  const parts: { code: boolean; text: string; language?: string }[] = []
-  const fence = /```([^\n`]{0,40})\r?\n([\s\S]*?)```/g
-  let start = 0, match: RegExpExecArray | null
-  while ((match = fence.exec(text))) {
-    if (match.index > start) parts.push({ code: false, text: text.slice(start, match.index) })
-    parts.push({ code: true, language: match[1].trim(), text: match[2].replace(/\r?\n$/, "") })
-    start = fence.lastIndex
-  }
-  if (start < text.length) parts.push({ code: false, text: text.slice(start) })
-  return <div className="space-y-2">{parts.map((part, i) => part.code ?
-    <div key={i} className="overflow-hidden rounded-lg border bg-background">
-      <div className="flex items-center justify-between border-b px-3 py-1 text-xs text-muted-foreground">
-        <span>{part.language || "Code"}</span><button className="flex items-center gap-1" onClick={() => {
-          void navigator.clipboard?.writeText(part.text).then(() => setCopied(i)).catch(() => setCopied(null))
-        }}>{copied === i ? <Check className="size-3" /> : <Copy className="size-3" />} {copied === i ? "Copied" : "Copy"}</button>
-      </div><pre className="max-h-96 overflow-auto p-3 text-xs"><code>{part.text}</code></pre>
-    </div> : <p key={i} className="whitespace-pre-wrap break-words text-sm">{part.text}</p>)}</div>
-}
-
 function Avatar({ name, src }: { name: string; src?: string | null }) {
   const [failed, setFailed] = useState(false)
   return <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-sm font-semibold text-muted-foreground">
@@ -145,19 +131,20 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
   const [translate, setTranslate] = useState(false)
   const date = new Date(m.createdAt)
-  return <article className={cn("group flex gap-3 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none", m.mine && "flex-row-reverse")}>
+  const codeOnly = /^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*\n\1\s*$/.test(m.body) && !m.reply && !m.attachments.length
+  return <article className={cn("group flex min-w-0 gap-2.5 animate-in slide-in-from-bottom-1 duration-150 motion-reduce:animate-none", m.mine && "flex-row-reverse")}>
     <Avatar key={m.avatar || m.author} name={m.author} src={m.avatar} />
-    <div className={cn("min-w-0 max-w-[85%] space-y-1", m.mine && "flex flex-col items-end")}>
+    <div className={cn("min-w-0 max-w-[min(88%,46rem)] space-y-1", m.mine && "flex flex-col items-end")}>
       <div className="flex flex-wrap items-baseline gap-2 text-xs">
         <span className="font-semibold">{m.author}</span><time dateTime={m.createdAt} className="text-muted-foreground">{date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
         {m.legacy && <span className="text-amber-500">Legacy · server-readable</span>}
         {m.editedAt && !m.deleted && <span className="text-muted-foreground">edited</span>}
       </div>
-      <div className={cn("space-y-2 rounded-2xl px-3.5 py-2.5", m.mine ? "rounded-tr-sm bg-primary/10" : "rounded-tl-sm bg-muted", m.deleted && "italic text-muted-foreground")}>
+      <div className={cn("min-w-0 space-y-2", codeOnly ? "w-full" : "rounded-2xl px-3.5 py-2.5", !codeOnly && (m.mine ? "rounded-tr-sm bg-sky-500/15" : "rounded-tl-sm bg-muted"), m.deleted && "italic text-muted-foreground")}>
         {m.reply && <div className="border-l-2 border-primary/50 pl-2 text-xs text-muted-foreground">
           <span className="font-medium">{m.reply.author}</span> · {m.reply.body || "Attachment"}</div>}
         {m.deleted ? <p className="text-sm">Message deleted</p> : <>
-          {m.body && <MessageText text={m.body} />}
+          {m.body && <ChatMarkdown text={m.body} />}
           {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} ring={ring} ensureIdentity={ensureIdentity} />)}
         </>}
       </div>
@@ -207,6 +194,7 @@ export default function ChatContent() {
   const [invite, setInvite] = useState("")
   const [copied, setCopied] = useState(false)
   const [body, setBody] = useState("")
+  const [speechPreview, setSpeechPreview] = useState<string | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [voiceInfo, setVoiceInfo] = useState<Map<File, VoiceInfo>>(new Map())
   const [reply, setReply] = useState<ChatMessage | null>(null)
@@ -523,7 +511,7 @@ export default function ChatContent() {
     } catch { setError("Select and copy the invite code manually.") }
   }
 
-  return <div className="mx-auto max-w-6xl space-y-4">
+  return <div className="mx-auto max-w-7xl space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><MessageCircle className="size-6" /> Chat</h1>
         <p className="text-sm text-muted-foreground">Talk and share files on your home server.</p></div>
@@ -532,21 +520,23 @@ export default function ChatContent() {
     {connectionError && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{connectionError}</p>}
     {error && <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
       <span>{error}</span><Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={() => setError("")}><X /></Button></div>}
-    <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
-      <aside className="space-y-3 rounded-xl border bg-card p-3">
-        <h2 className="text-sm font-semibold">Rooms</h2>
+    <div className="grid gap-0 overflow-hidden rounded-2xl border bg-card md:grid-cols-[240px_minmax(0,1fr)]">
+      <aside className="space-y-4 border-b bg-muted/30 p-3 md:border-r md:border-b-0 md:p-4">
+        <h2 className="px-1 text-xs font-semibold tracking-wider text-muted-foreground uppercase">Conversations</h2>
         <div className="flex gap-1 overflow-x-auto md:flex-col">
-          {rooms.map((r) => <button key={r.id} className={cn("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm md:shrink", active === r.id ? "bg-primary/10 font-medium text-foreground" : "text-muted-foreground hover:bg-muted")}
-            onClick={() => switchRoom(r.id)}>{r.private ? <LockKeyhole className="size-4 shrink-0" /> : <MessageCircle className="size-4 shrink-0" />}<span className="truncate">{r.name}</span></button>)}
+          {rooms.map((r) => <button key={r.id} className={cn("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm md:shrink", active === r.id ? "bg-sky-500/10 font-medium text-foreground" : "text-muted-foreground hover:bg-muted")}
+            onClick={() => switchRoom(r.id)}><span className={cn("flex size-8 shrink-0 items-center justify-center rounded-full", active === r.id ? "bg-sky-500/20 text-sky-500" : "bg-muted")}>
+              {r.private ? <LockKeyhole className="size-4" /> : <MessageCircle className="size-4" />}</span><span className="truncate">{r.name}</span></button>)}
         </div>
         <div className="flex flex-wrap gap-2 md:flex-col">
           <Button variant="outline" size="sm" disabled={!ready || busy} onClick={() => openDialog("create")}><Plus /> Create private group</Button>
           <Button variant="ghost" size="sm" disabled={!ready || busy} onClick={() => openDialog("join")}><LockKeyhole /> Join a group</Button>
         </div>
       </aside>
-      <section className="flex h-[min(74vh,760px)] min-h-[420px] min-w-0 flex-col overflow-hidden rounded-xl border bg-card">
-        <header className="flex flex-wrap items-center gap-2 border-b p-3">
-          {room.private ? <LockKeyhole className="size-4 text-muted-foreground" /> : <MessageCircle className="size-4 text-muted-foreground" />}
+      <section className="flex h-[max(360px,calc(100dvh-365px))] max-h-[850px] md:h-[max(380px,calc(100dvh-225px))] min-w-0 flex-col overflow-hidden bg-background/50">
+        <header className="flex flex-wrap items-center gap-2 border-b bg-card px-4 py-3">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-500">
+            {room.private ? <LockKeyhole className="size-5" /> : <MessageCircle className="size-5" />}</span>
           <div className="min-w-0 flex-1"><h2 className="truncate font-semibold">{room.name}</h2>
             <p className="text-xs text-muted-foreground">{room.crypto ? "End-to-end encrypted" : room.private ? "Legacy private group · server-readable" : "Anyone with server access can read and post"}</p></div>
           <Button variant="ghost" size="icon-sm" aria-label="Search messages" onClick={() => { setSearchOpen(!searchOpen); setQuery(""); setResults(null) }}><Search /></Button>
@@ -574,31 +564,37 @@ export default function ChatContent() {
         {unread && <button className="bg-primary/10 py-1 text-xs text-primary" onClick={() => {
           stick.current = true; setUnread(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
         }}>New messages · Jump to latest</button>}
-        <form className={cn("space-y-2 border-t p-3", drop && "bg-primary/10")} onSubmit={(e) => void send(e)}
+        <form className={cn("border-t bg-card p-3 sm:px-4", drop && "bg-sky-500/10")} onSubmit={(e) => void send(e)}
           onDragOver={(e) => { e.preventDefault(); setDrop(true) }} onDragLeave={() => setDrop(false)}
           onDrop={(e) => { e.preventDefault(); setDrop(false); if (!editing) addFiles(e.dataTransfer.files) }}>
-          {(reply || editing) && <div className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2 py-1 text-xs">
+          {(reply || editing) && <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border-l-2 border-sky-500 bg-muted px-3 py-1 text-xs">
             <span className="truncate">{editing ? "Editing message" : `Replying to ${reply?.author}`}</span>
             <Button type="button" variant="ghost" size="icon-xs" aria-label="Cancel reply or edit" onClick={() => { if (editing) setBody(""); setEditing(null); setReply(null) }}><X /></Button></div>}
-          {!!files.length && <div className="flex flex-wrap gap-1">{files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-full border px-2 py-1 text-xs">
+          {!!files.length && <div className="mb-2 flex flex-wrap gap-1">{files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-full border px-2 py-1 text-xs">
             <Paperclip className="size-3" />{f.name} · {chatSize(f.size)}
             <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((p) => p.filter((_, n) => n !== i))}><X className="size-3" /></button></span>)}</div>}
           {files.map((f, i) => voiceInfo.get(f) && <PendingVoice key={i} file={f} info={voiceInfo.get(f)!} />)}
-          <textarea ref={composer} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={2}
-            placeholder={editing ? "Edit your message…" : "Write a message…"} className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40"
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }} />
-          <div className="flex items-center gap-2">
-            <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
-            <Button type="button" variant="outline" size="sm" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Upload /> Attach</Button>
-            {!editing && <VoiceRecorder key={active} disabled={busy} onError={setError} onRecorded={(file, info) => {
-              setVoiceInfo((p) => new Map(p).set(file, info)); addFiles([file])
-            }} />}
-            <span className="hidden text-xs text-muted-foreground sm:inline">Shift + Enter for a new line</span>
-            <Button type="submit" className="ml-auto" disabled={!ready || busy || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
+          <div className={cn("rounded-2xl border bg-background px-2 py-1.5 shadow-sm transition-colors focus-within:border-sky-500/60", drop && "border-sky-500")}>
+            <textarea ref={composer} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={1}
+              placeholder={editing ? "Edit your message…" : "Write a message…"} className="chat-composer block w-full resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground"
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && speechPreview === null) { e.preventDefault(); void send(e) } }} />
+            {speechPreview !== null && <div className="mx-2 mb-2 rounded-lg bg-sky-500/10 px-3 py-2 text-sm" aria-live="polite">
+              <span className="mr-2 inline-flex items-center gap-1.5 text-xs font-medium text-sky-500"><span className="size-2 animate-pulse rounded-full bg-sky-500" /> Listening</span>
+              <span className="text-muted-foreground">{speechPreview || "Speak now…"}</span>
+            </div>}
+            <div className="flex items-center gap-1">
+              <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
+              <Button type="button" variant="ghost" size="icon-sm" title="Attach files" aria-label="Attach files" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Paperclip /></Button>
+              {!editing && <VoiceRecorder key={`voice-${active}`} disabled={busy || speechPreview !== null} onError={setError} onRecorded={(file, info) => {
+                setVoiceInfo((p) => new Map(p).set(file, info)); addFiles([file])
+              }} />}
+              {!editing && !room.crypto && <LiveDictation key={`dictation-${active}`} ensureIdentity={ensureIdentity} onError={setError} onPreview={setSpeechPreview}
+                onText={(text) => setBody((p) => (p ? p.trimEnd() + " " : "") + text)} />}
+              <span className="hidden text-xs text-muted-foreground lg:inline">Shift + Enter for a new line</span>
+              <Button type="submit" className="ml-auto rounded-xl bg-sky-600 text-white hover:bg-sky-700" disabled={!ready || busy || speechPreview !== null || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
+            </div>
           </div>
-          {!editing && !room.crypto && <LiveDictation key={active} ensureIdentity={ensureIdentity} onError={setError}
-            onText={(text) => setBody((p) => (p ? p.trimEnd() + " " : "") + text)} />}
-          {room.crypto && <p className="text-xs text-muted-foreground">Voice recordings stay encrypted. Server speech recognition is unavailable in this room.</p>}
+          {room.crypto && <p className="mt-1 text-xs text-muted-foreground">Voice recordings stay encrypted. Server speech recognition is unavailable in this room.</p>}
         </form>
       </section>
     </div>

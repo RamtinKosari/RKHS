@@ -138,36 +138,43 @@ export function VoiceRecorder({ onRecorded, onError, disabled }: {
       <Button type="button" size="sm" variant="destructive" onClick={() => { discard.current = true; recorder.current?.stop() }}><X /> Cancel</Button>
       <Button type="button" size="sm" onClick={() => recorder.current?.stop()}><Square /> Finish {clock(elapsed)}</Button>
       <AudioLines className="size-4 animate-pulse text-primary" />
-    </> : <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void start()}><Mic /> Voice</Button>}
+    </> : <Button type="button" size="icon-sm" variant="ghost" title="Record voice message" aria-label="Record voice message" disabled={disabled} onClick={() => void start()}><Mic /></Button>}
   </div>
 }
 
+type SpeechEvent = { type: string; open?: SpeechWord[]; words?: SpeechWord[]; tail?: SpeechWord[]; p?: number }
 type StreamState = {
   identity: string; sid: string; stream: MediaStream; context: AudioContext; node: AudioWorkletNode
-  queue: Promise<void>; flush?: () => void; failed: boolean
+  queue: Promise<void>; flush?: () => void; failed: boolean; stopping: boolean; timer?: number
 }
-export function LiveDictation({ ensureIdentity, onText, onError }: {
+
+export function LiveDictation({ ensureIdentity, onText, onError, onPreview }: {
   ensureIdentity: () => Promise<string>; onText: (text: string) => void; onError: (message: string) => void
+  onPreview: (text: string | null) => void
 }) {
   const [language, setLanguage] = useState("en")
   const [running, setRunning] = useState(false)
-  const [partial, setPartial] = useState("")
+  const [starting, setStarting] = useState(false)
   const state = useRef<StreamState | null>(null)
-  const callbacks = useRef({ onText, onError })
-  useEffect(() => { callbacks.current = { onText, onError } }, [onText, onError])
+  const callbacks = useRef({ onText, onError, onPreview })
+  const stopRef = useRef<() => Promise<void>>(async () => {})
+  useEffect(() => { callbacks.current = { onText, onError, onPreview } }, [onText, onError, onPreview])
   function release(s: StreamState) {
+    if (s.timer) window.clearInterval(s.timer)
     s.node.disconnect(); s.stream.getTracks().forEach((t) => t.stop())
     if (s.context.state !== "closed") void s.context.close()
   }
   useEffect(() => () => {
     const s = state.current
-    if (s) {
+    if (s && !s.stopping) {
       s.failed = true; release(s)
       void s.queue.catch(() => {}).then(() => chatRequest(`/speech/streams/${s.sid}/close`, { method: "POST", identity: s.identity, json: {} })).catch(() => {})
       state.current = null
     }
   }, [])
   async function start() {
+    if (state.current || starting) return
+    setStarting(true)
     let stream: MediaStream | undefined, context: AudioContext | undefined, sid = "", identity = ""
     try {
       stream = await microphone(); context = new AudioContext()
@@ -175,52 +182,93 @@ export function LiveDictation({ ensureIdentity, onText, onError }: {
       identity = await ensureIdentity()
       sid = (await chatRequest<{ stream: string }>("/speech/streams", { method: "POST", identity, json: { language } })).stream
       const node = new AudioWorkletNode(context, "chat-pcm")
-      const s: StreamState = { identity, sid, stream, context, node, queue: Promise.resolve(), failed: false }
+      const s: StreamState = { identity, sid, stream, context, node, queue: Promise.resolve(), failed: false, stopping: false }
       state.current = s
+      let committed: SpeechWord[] = [], draft: SpeechWord[] = [], nativeCommit = false
+      const display = () => [...committed, ...draft].reduce((text, word) =>
+        text + (text && !(word as SpeechWord & { join?: boolean }).join ? " " : "") + word.text, "")
       node.port.onmessage = ({ data }: MessageEvent<{ samples?: number[]; flushed?: boolean }>) => {
         if (data.flushed) { s.flush?.(); return }
         if (!data.samples?.length || s.failed) return
         const samples = data.samples
         s.queue = s.queue.then(async () => {
           if (s.failed) return
-          const response = await chatRequest<{ events: { type: string; open?: SpeechWord[]; words?: SpeechWord[]; tail?: SpeechWord[] }[] }>(
+          const response = await chatRequest<{ events: SpeechEvent[] }>(
             `/speech/streams/${s.sid}/push`, { method: "POST", identity: s.identity, json: { samples } })
-          const event = response.events.at(-1)
-          if (event) setPartial((event.open || event.words || event.tail || []).map((w) => w.text).join(" "))
-        }).catch((e) => { s.failed = true; callbacks.current.onError(e instanceof Error ? e.message : "Dictation failed.") })
+          let ended = false
+          for (const event of response.events) {
+            if (event.type === "commit") { committed.push(...(event.words || [])); draft = []; nativeCommit = true }
+            if (event.type === "replace") { committed = event.words || []; draft = [] }
+            if (event.type === "partial") {
+              draft = [...(event.open || []), ...(event.tail || [])]
+              if (draft.length) nativeCommit = false
+            }
+            if (event.type === "eou" && (event.p || 0) > .5) ended = true
+          }
+          callbacks.current.onPreview(display())
+          // The SDK's Silero VAD and end-of-turn head determine when a turn ends.
+          if (ended && display().trim() && !s.stopping) void stopRef.current()
+        }).catch((e) => {
+          s.failed = true
+          callbacks.current.onError(e instanceof Error ? e.message : "Dictation failed.")
+          if (!s.stopping) void stopRef.current()
+        })
       }
-      context.createMediaStreamSource(stream).connect(node)
+      const source = context.createMediaStreamSource(stream)
+      source.connect(node)
       const gain = context.createGain(); gain.gain.value = 0; node.connect(gain); gain.connect(context.destination)
-      setRunning(true)
+      // Fall back to an idle timeout if a model has no end-of-turn head.
+      const analyser = context.createAnalyser(); analyser.fftSize = 1024; source.connect(analyser)
+      const buffer = new Float32Array(analyser.fftSize)
+      const began = Date.now()
+      let lastSound = began, heard = false
+      s.timer = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(buffer)
+        let energy = 0
+        for (const value of buffer) energy += value * value
+        const now = Date.now()
+        if (Math.sqrt(energy / buffer.length) > .015) { heard = true; lastSound = now }
+        // Some bundled models do not emit EOU events. A native VAD-driven
+        // commit plus a quiet microphone provides a quicker endpoint then.
+        if ((nativeCommit && heard && now - lastSound > 1000) || (heard && now - lastSound > 3000) || (!heard && now - began > 10000) || now - began > 110000) {
+          if (!s.stopping) void stopRef.current()
+        }
+      }, 200)
+      callbacks.current.onPreview(""); setRunning(true)
     } catch (e) {
       stream?.getTracks().forEach((t) => t.stop()); if (context && context.state !== "closed") void context.close()
       if (sid) void chatRequest(`/speech/streams/${sid}/close`, { method: "POST", identity, json: {} }).catch(() => {})
       callbacks.current.onError(e instanceof Error ? e.message : "Could not start dictation.")
-    }
+    } finally { setStarting(false) }
   }
   async function stop() {
     const s = state.current
-    if (!s) return
-    setRunning(false)
+    if (!s || s.stopping) return
+    s.stopping = true
     try {
       await new Promise<void>((resolve) => {
         s.flush = resolve; s.node.port.postMessage("flush"); window.setTimeout(resolve, 1000)
       })
       release(s); await s.queue
-      if (s.failed) { await chatRequest(`/speech/streams/${s.sid}/close`, { method: "POST", identity: s.identity, json: {} }); return }
+      if (s.failed) {
+        await chatRequest(`/speech/streams/${s.sid}/close`, { method: "POST", identity: s.identity, json: {} }); return
+      }
       const result = await chatRequest<Transcript>(`/speech/streams/${s.sid}/finish`, { method: "POST", identity: s.identity, json: {} })
       if (result.text) callbacks.current.onText(result.text)
     } catch (e) { callbacks.current.onError(e instanceof Error ? e.message : "Could not finish dictation.") }
-    finally { state.current = null; setPartial("") }
+    finally { state.current = null; setRunning(false); callbacks.current.onPreview(null) }
   }
-  return <div className="flex flex-wrap items-center gap-2">
-    <select aria-label="Speech language" value={language} disabled={running} onChange={(e) => setLanguage(e.target.value)} className="rounded border bg-background px-2 py-1 text-xs">
+  useEffect(() => { stopRef.current = stop })
+  return <div className="flex items-center gap-1">
+    <select aria-label="Speech language" title="Dictation language" value={language} disabled={running || starting} onChange={(e) => setLanguage(e.target.value)}
+      className="max-w-20 rounded-md bg-transparent px-1 py-1 text-xs text-muted-foreground">
       {SPEECH_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
     </select>
-    <Button type="button" size="sm" variant={running ? "destructive" : "outline"} onClick={() => void (running ? stop() : start())}>
-      {running ? <Square /> : <Mic />} {running ? "Finish dictation" : "Dictate"}
+    <Button type="button" size="sm" variant={running ? "destructive" : "ghost"} disabled={starting}
+      title={running ? "Stop dictation" : "Start live dictation"} aria-label={running ? "Stop dictation" : "Start live dictation"}
+      onClick={() => void (running ? stop() : start())}>
+      {running ? <Square /> : <AudioLines />} {running ? "Stop" : "Dictate"}
     </Button>
-    {running && <span className="max-w-64 truncate text-xs text-muted-foreground" aria-live="polite">{partial || "Listening…"}</span>}
   </div>
 }
 

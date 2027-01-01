@@ -39,3 +39,11 @@ Chat data lives in `.local/chat/`, ignored by Git. Set `RKHS_CHAT_DIR` to an abs
 ## Verification
 
 Run `python3 -m unittest Backend.tests.test_chat Backend.tests.test_chat_speech -v` from the repository root.
+
+## Chat formatting and live dictation
+
+Messages render Markdown (headings, lists, links, tables, quotes and fenced code). Use a language after the opening fence for syntax colors, such as `python` or `js`. Markdown attachments can be previewed up to 1 MB. Embedded Markdown images are shown as links to avoid automatic remote requests.
+
+Select the waveform button beside the language selector to start live dictation. The listening panel shows provisional text as TinyASR revises it. Dictation stops on a native end-of-turn event where the model provides one. The native library uses Silero VAD internally. For models without a usable end-of-turn event, the client also uses a native commit plus microphone silence or a three-second silence timeout. Select Stop to finish manually. Final text is inserted into the composer for review before sending.
+
+Dictation sends audio to the RKHS server and is unavailable in encrypted rooms. Microphone access requires HTTPS or localhost. Recognition latency depends on the server CPU and model.
