@@ -7,3 +7,5 @@ __pycache__/
 /.local/server/
 
 /.local/chat/
+
+/.local/planner/
