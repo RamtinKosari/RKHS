@@ -8,11 +8,24 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { studioApi } from "@/lib/studio-api"
 import NotificationSoundControl from "./NotificationSoundControl"
+import { notificationSounds, soundLabels, playNotificationSound, type NotificationSound } from "@/lib/notification-sound"
 import type { Topic } from "@/lib/news"
 import { useUnsavedWork } from "@/lib/unsaved-work"
 import { automationInboxEvent, actionLabels, triggerLabels, filters, type Action, type ActionType, type Notice, type Run, type Trigger, type Workflow } from "@/lib/automation"
 import { cn } from "@/lib/utils"
 
+const newsMessageTemplate = "[RKHS] (Checkout) : {title}\n{summary}\nTopic: {category}\nSource: {source}\n{url}"
+function previewMessage(template: string, news: boolean, topic: string) {
+  const values: Record<string, string> = {
+    title: "New speech model released", category: topic || "Speech · STT & TTS", kind: topic || "Speech · STT & TTS",
+    summary: "The model runs locally on a CPU. It supports live transcription.",
+    source: "Example publisher", url: "https://example.org/article",
+  }
+  let message = template.replace(/\{(title|category|kind|summary|source|url)\}/g, (_, key: string) => values[key])
+  if (news && !template.includes("{summary}")) message += "\n" + values.summary + "\nTopic: " + values.category + "\nSource: " + values.source
+  if (!message.startsWith("[RKHS]")) message = "[RKHS] (Checkout) : " + message
+  return message
+}
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 const defaultZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 function draft(): Workflow {
@@ -34,7 +47,7 @@ const recipes: { name: string; trigger: Trigger; actions: Action[]; filter?: str
   { name: "Budget check", trigger: "finance.transaction.created", filter: "expense", actions: [{ type: "finance.budget_alert" }] },
   { name: "Creative backup", trigger: "creative.document.saved", actions: [{ type: "creative.snapshot" }] },
   { name: "Weekly news digest", trigger: "schedule.weekly", actions: [{ type: "news.digest" }] },
-  { name: "News topic notification", trigger: "news.article.matched", actions: [{ type: "notification.inbox", message: "{category}: {title}" }] },
+  { name: "News topic notification", trigger: "news.article.matched", actions: [{ type: "notification.inbox", message: newsMessageTemplate, sound: "topic" }] },
   { name: "Weekly review", trigger: "schedule.weekly", actions: [{ type: "report.weekly" }, { type: "notification.inbox", message: "Weekly report is ready" }] },
   { name: "Daily planning", trigger: "schedule.daily", actions: [{ type: "planner.create_task", title: "Plan the day", days: 0 }] },
 ]
@@ -202,7 +215,8 @@ export default function AutomationContent() {
               <Connector />
               <Node icon={Settings2} title={`Action ${i + 1}`} caption="Then do this">
                 <div className="flex flex-wrap items-center gap-1">
-                  <Select value={a.type} onValueChange={v => actionPatch(i, { type: v as ActionType, folder: "" })}>
+                  <Select value={a.type} onValueChange={v => actionPatch(i, { type: v as ActionType, folder: "",
+                    ...(v === "notification.inbox" ? { message: current.trigger === "news.article.matched" ? newsMessageTemplate : "{title}", sound: "topic" } : {}) })}>
                     <SelectTrigger className="min-w-44 flex-1"><SelectValue /></SelectTrigger><SelectContent>
                       {allowed(current.trigger).map(v => <SelectItem key={v} value={v}>{actionLabels[v]}</SelectItem>)}
                     </SelectContent></Select>
@@ -215,9 +229,36 @@ export default function AutomationContent() {
                   <label className="grid gap-1 text-sm">Due in days<Input type="number" min={0} max={365} value={a.days ?? 1} onChange={e => actionPatch(i, { days: Number(e.target.value) })} /></label>
                   <label className="grid gap-1 text-sm sm:col-span-2">Task time zone<Input value={current.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
                 </div>}
-                {a.type === "notification.inbox" && <label className="mt-3 grid gap-1 text-sm">Message
-                  <Input value={a.message ?? "{title}"} onChange={e => actionPatch(i, { message: e.target.value })} />
-                  {current.trigger === "news.article.matched" && <span className="text-xs text-muted-foreground">News excerpts are appended automatically. Available fields include {"{title}, {category}, {summary}, {source}, {url}"}.</span>}</label>}
+                {a.type === "notification.inbox" && <div className="mt-3 grid gap-3">
+                  <label className="grid gap-1 text-sm">Message template
+                    <textarea className="min-h-28 rounded-lg border bg-background p-2 font-mono text-sm" maxLength={500}
+                      value={a.message ?? "{title}"}
+                      onChange={e => actionPatch(i, { message: e.target.value })} />
+                  </label>
+                  {current.trigger === "news.article.matched" && <>
+                    <p className="text-xs text-muted-foreground">Fields include {"{title}, {summary}, {category}, {kind}, {source}, {url}"}. Templates without {"{summary}"} receive an automatic excerpt and source.</p>
+                    <Button className="justify-self-start" variant="outline" size="sm" onClick={() => actionPatch(i, { message: newsMessageTemplate })}>Use news template</Button>
+                  </>}
+                  <div className="grid gap-1 text-sm">Notification sound
+                    <div className="flex flex-wrap gap-2">
+                      <Select value={a.sound || "topic"} onValueChange={v => actionPatch(i, { sound: v as Action["sound"] })}>
+                        <SelectTrigger aria-label="Notification sound" className="min-w-40 flex-1"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="topic">{current.trigger === "news.article.matched" ? "Use topic sound" : "Default chime"}</SelectItem>
+                          {notificationSounds.map(sound => <SelectItem key={sound} value={sound}>{soundLabels[sound]}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <Button variant="outline" size="sm" onClick={() => {
+                        const sound = a.sound && a.sound !== "topic" ? a.sound : newsTopics.find(t => t.name === current.kind_filter)?.sound || "chime"
+                        playNotificationSound(sound as NotificationSound, 0, true)
+                      }}>Preview sound</Button>
+                    </div>
+                  </div>
+                  <div className="grid gap-1 text-sm">Message preview
+                    <pre className="whitespace-pre-wrap break-words rounded-lg border bg-muted/40 p-3 text-xs">{previewMessage(
+                      a.message ?? "{title}",
+                      current.trigger === "news.article.matched", current.kind_filter || "")}</pre>
+                  </div>
+                </div>}
                 {a.type === "storage.copy" && <label className="mt-3 grid gap-1 text-sm">Destination folder in Storage<Input placeholder="Documents/Sorted" value={a.folder || ""} onChange={e => actionPatch(i, { folder: e.target.value })} /></label>}
               </Node>
             </div>)}
