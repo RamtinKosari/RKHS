@@ -55,3 +55,9 @@ Drag the divider between Chats and the conversation to resize the sidebar. Drag 
 Open a private group's profile from its header or the group info button. Members can view the description and member list. The creator can change the name, description and group image. Group images accept PNG, JPEG, WebP or GIF files up to 2 MB. Group profile metadata and images are stored on the server and are available to members with a valid room session. They are outside message encryption.
 
 Existing group sessions are associated with their chat identities when those members next open the group. The member list fills in as they return. Leaving a group removes that session, and changing the group password revokes other sessions and removes their member entries until they rejoin.
+
+## Public groups and chat display
+
+Create group offers Public and Private. Public groups appear in the Chats sidebar for everyone with server access. Selecting one joins it without a password. Public group messages and files are server-readable. Private groups remain invite-only, password-protected and encrypted in the browser.
+
+The chat uses a dedicated scroll area. Speech language selection uses the shadcn picker. Voice previews can be played before sending, and Enter in the message field still sends. Persian and mixed Persian/English messages use RTL paragraph direction with English timestamp runs kept in LTR order.
