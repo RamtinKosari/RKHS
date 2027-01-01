@@ -149,7 +149,7 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
     <DialogContent className={cn("flex max-h-[92dvh] flex-col gap-3 overflow-hidden sm:max-w-4xl", wide && "!top-0 !left-0 !h-dvh !max-h-none !w-screen !max-w-none !translate-x-0 !translate-y-0 !rounded-none")}>
       <DialogHeader className="pr-10">
         <DialogTitle className="text-xl">{article?.title || "Article reader"}</DialogTitle>
-        <DialogDescription>{article ? article.source + " · " + (article.date_inferred ? "First seen " : "Published ") + newsDate(article.published) : "Loading article…"}</DialogDescription>
+        <DialogDescription>{article ? article.source + " · " + (article.date_inferred ? "First seen " : "Published ") + newsDate(article.published, article.date_only) : "Loading article…"}</DialogDescription>
       </DialogHeader>
       {error && <p role="alert" className="rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{error}</p>}
       {article && <>

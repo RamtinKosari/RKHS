@@ -127,3 +127,7 @@ Research Collections group News articles, Hugging Face models, experiments and e
 Hover over a trend bar or focus it with the keyboard to preview matching headlines and sources. Use the arrow keys to move between bars. Select a bar to keep its details open. Use **Select period** or Shift-click two bars to inspect a range, then adjust the dates and open individual articles. The Trends date controls also support custom periods up to 366 days and compare the preceding equal period. Dates use UTC. Counts reflect indexed articles and cannot establish why an external event happened. Missing feeds and partial days can affect the chart.
 
 In Paper Network, search the indexed paper library by title or source. Selecting a graph node shows its details. **Open paper** opens the publisher landing page or DOI in a new tab, falling back to OpenAlex. **Open PDF** appears when OpenAlex supplies an open-access PDF link. **Explore connections** recenters the graph on the selected paper.
+
+## Timestamps
+
+News displays publication and activity timestamps with the date, time including seconds, and the browser’s local time zone. Article cards, the dashboard, reader, trend details, feed refresh status and Radar checks use this format. When a newly indexed feed provides only an ISO calendar date, News shows that date and labels the time unavailable. Older records retain their stored timestamp until the feed supplies matching precision information. First-seen times are labeled as such.

@@ -151,7 +151,7 @@ export default function NewsContent() {
           </div>
           {top.length > 0 && <div className="rounded-xl border bg-card p-4"><h2 className="mb-3 font-semibold">Top community papers · 30 days</h2>
             <div className="grid gap-2">{top.map(a => <button className="flex items-start gap-3 rounded-lg p-2 text-left hover:bg-muted" key={a.id} onClick={() => setArticle(a.id)}>
-              <span className="rounded-md bg-secondary px-2 py-1 text-xs">{a.score} ↑</span><span className="text-sm">{a.title}</span></button>)}</div></div>}
+              <span className="rounded-md bg-secondary px-2 py-1 text-xs">{a.score} ↑</span><span className="text-sm">{a.title}<span className="block text-xs text-muted-foreground">{a.date_inferred ? "First seen " : ""}{newsDate(a.published, a.date_only)}</span></span></button>)}</div></div>}
         </>}
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
@@ -190,7 +190,7 @@ export default function NewsContent() {
                 <div className="flex flex-col gap-3 sm:flex-row">
                 <div className="min-w-0 flex-1">
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  {!a.read && <span className="size-2 rounded-full bg-sky-500" />}<span className="font-medium">{a.source}</span><span>·</span><span>{a.date_inferred ? "First seen " : ""}{newsDate(a.published)}</span>
+                  {!a.read && <span className="size-2 rounded-full bg-sky-500" />}<span className="font-medium">{a.source}</span><span>·</span><span>{a.date_inferred ? "First seen " : ""}{newsDate(a.published, a.date_only)}</span>
                   {a.score !== null && <span className="rounded bg-secondary px-1.5 py-0.5">{a.score} votes</span>}{a.cached && <Archive className="size-3.5" />}
                 </div>
                 <button onClick={() => setArticle(a.id)} className="text-left text-base font-semibold leading-snug hover:underline">{a.title}</button>

@@ -5,12 +5,13 @@ import { TrendingUp, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { studioApi } from "@/lib/studio-api"
+import { newsDate } from "@/lib/news"
 
 type Trend = { id: number; name: string; color: string; current: number; previous: number; sources: number; series: number[] }
 type Report = { days: number; dates: string[]; start: string; previous_start: string; total: number; current_total: number; topics: Trend[] }
 type Period = { start: string; end: string }
 type Detail = { total: number; sources: { source: string; count: number }[]; items: {
-  id: string; title: string; source: string; published: number; date_inferred: boolean
+  id: string; title: string; source: string; published: number; date_inferred: boolean; date_only?: boolean
 }[] }
 const today = () => new Date().toISOString().slice(0, 10)
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10)
@@ -52,7 +53,8 @@ function TrendDetails({ topic, period, preview = false, onOpen }: {
       {detail.items.length > 0 ? <div className="space-y-1">
         {detail.items.slice(0, preview ? 3 : undefined).map(a => <div key={a.id} className="text-sm">
           {preview ? <span>{a.title}</span> : <button className="text-left hover:underline" onClick={() => onOpen(a.id)}>{a.title}</button>}
-          <span className="ml-1 text-xs text-muted-foreground">· {a.source}{a.date_inferred ? " · first seen" : ""}</span>
+          <span className="ml-1 text-xs text-muted-foreground">· {a.source}</span>
+          <span className="block text-xs text-muted-foreground">{a.date_inferred ? "First seen " : ""}{newsDate(a.published, a.date_only)}</span>
         </div>)}
       </div> : <p className="text-xs text-muted-foreground">No matching articles were indexed for this period. Feed coverage may be incomplete.</p>}
       {!preview && more && <Button size="sm" variant="outline" disabled={loadingMore} onClick={() => void loadMore()}>Load more</Button>}
