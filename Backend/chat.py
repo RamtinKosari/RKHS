@@ -16,6 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_file
+try:
+    from . import chat_speech
+except ImportError:
+    import chat_speech
+
 from werkzeug.security import check_password_hash, generate_password_hash
 
 MAX_FILE = 50 * 1024 * 1024
@@ -284,6 +289,43 @@ def make_blueprint(data_dir=None):
         with database() as conn:
             conn.execute("INSERT INTO identities(id,token_hash,name) VALUES (?,?,?)", (ident, _hash(token), name))
         return jsonify(token=token, name=name), 201
+
+    @bp.errorhandler(chat_speech.SpeechError)
+    def speech_error(error):
+        return jsonify(error=str(error)), error.status
+
+    @bp.get("/speech/capabilities")
+    def speech_capabilities():
+        return jsonify(chat_speech.capabilities())
+
+    @bp.post("/speech/transcribe")
+    def speech_transcribe():
+        rate("speech-transcribe", 30)
+        with database() as conn:
+            identity(conn)
+        if request.content_length and request.content_length > chat_speech.MAX_BYTES + 1024 * 1024:
+            raise ChatError("Audio must be at most 20 MB.", 413)
+        file = request.files.get("file")
+        if not file:
+            raise ChatError("Choose an audio file.")
+        data = file.stream.read(chat_speech.MAX_BYTES + 1)
+        return jsonify(chat_speech.transcribe(data, request.form.get("language")))
+
+    @bp.post("/speech/streams")
+    def speech_open():
+        rate("speech-open", 20)
+        with database() as conn:
+            user = identity(conn)
+        return jsonify(chat_speech.stream_open(user["id"], _json().get("language"))), 201
+
+    @bp.post("/speech/streams/<sid>/<action>")
+    def speech_stream(sid, action):
+        if action not in ("push", "finish", "close"):
+            raise ChatError("Unknown speech action.")
+        with database() as conn:
+            user = identity(conn)
+        data = _json()
+        return jsonify(chat_speech.stream_action(user["id"], sid, action, data.get("samples")))
 
     @bp.get("/identity")
     def get_identity():
