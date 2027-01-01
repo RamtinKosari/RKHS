@@ -6,7 +6,11 @@ Open **News** to use the local reading desk. The server fetches public feeds and
 
 The first request starts the news worker. Initial synchronization runs in the background and can take time. Open **Feeds** to see each source's last successful refresh and any errors. Use **Refresh feeds** to request another sync. Individual subscriptions can be paused, edited or refreshed.
 
-The included subscriptions are Hugging Face Daily Papers, arXiv computation and language, sound, machine learning and astrophysics, NASA, Spaceflight Now and Minecraft. You can add RSS or Atom URLs and import or export RSS subscriptions as OPML. The Hugging Face API subscription is configured separately and is excluded from OPML.
+The included paper subscriptions are Hugging Face Daily Papers and arXiv computation and language, sound, machine learning and astrophysics. Technology subscriptions include NASA, Spaceflight Now, Minecraft, Hugging Face Blog, OpenAI, Google DeepMind, Google AI, Google Research, Microsoft Research, ElevenLabs, MIT AI, The Verge AI, The Verge, Ars Technica, TechCrunch, Tom’s Hardware, Engadget, Phoronix, InfoQ, NASA Spaceflight, ESA, Universe Today, Phys.org Space and Modrinth.
+
+The expanded technology sources are added once to existing libraries on backend startup or the next database connection. You can pause, edit or remove any source afterward. Feeds shows the number of stored articles and those published in the last seven days, along with errors and the last successful refresh. Publishers control how many recent posts their feeds return. A feed may have no posts within the selected date range even after a successful refresh.
+
+You can add RSS or Atom URLs and import or export RSS subscriptions as OPML. The Hugging Face API subscription is configured separately and is excluded from OPML.
 
 The dashboard shows unread counts, followed topics, recent articles and top community papers. The top-vote view uses the votes reported by Hugging Face for papers already indexed locally during the last 30 days. It does not rank every arXiv paper or establish peer review. Hugging Face Daily Papers supplies the current daily list, so the local ranking grows over time.
 
@@ -44,11 +48,11 @@ A scheduled workflow can use **Create weekly news digest** to write a Markdown r
 
 ## Storage and operation
 
-The default database is `.local/news/news.sqlite3`. Set `RKHS_NEWS_DB` to change the path. Set `RKHS_NEWS_WORKER=0` to disable automatic synchronization. Manual refresh remains available. The worker checks for due feeds each minute and respects each subscription's interval, which defaults to 60 minutes.
+The default database is `.local/news/news.sqlite3`. Set `RKHS_NEWS_DB` to change the path. Set `RKHS_NEWS_WORKER=0` to disable automatic synchronization. Manual refresh remains available. The worker checks for due feeds each minute and respects each subscription's interval, which defaults to 60 minutes. Up to four feeds are fetched concurrently.
 
 Settings can retain unprotected feed entries for a chosen number of days. Zero keeps all entries. Bookmarks, favorites, notes, highlights, collections, cached articles and entries with reading history are protected from automatic pruning. Back up the database while the backend is stopped or use SQLite's backup facility.
 
-Feed requests accept public HTTP and HTTPS destinations on standard ports. DNS addresses are checked and pinned for each redirect. The fetcher honors configured HTTP CONNECT proxies without credentials and enforces a 4 MB response limit. Local and private network URLs are blocked. Source errors appear in Feeds. Anyone with access to the existing RKHS server can manage this shared library, so use trusted network access controls.
+Feed requests accept public HTTP and HTTPS destinations on standard ports. DNS addresses are checked and pinned for each redirect. The fetcher honors configured HTTP CONNECT proxies without credentials and enforces a 4 MB response limit, including after gzip or deflate decompression. Local and private network URLs are blocked. Source errors appear in Feeds. Anyone with access to the existing RKHS server can manage this shared library, so use trusted network access controls.
 
 ## Future Telegram monitoring
 
