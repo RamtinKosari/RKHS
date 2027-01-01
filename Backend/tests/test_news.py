@@ -252,6 +252,30 @@ class NewsTests(unittest.TestCase):
         with upgraded.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM articles").fetchone()[0], 1)
 
+    def test_topic_sound_and_news_notification_excerpt(self):
+        fid, _ = self.ingest()
+        topic = dict(name="Models", color="#123456", keywords=["NewModel"], exclude=[], enabled=True, alert=True, sound="bell")
+        self.assertEqual(self.client.post(self.base + "/topics", json=topic).status_code, 200)
+        self.assertEqual(self.client.post(self.base + "/topics", json=dict(topic, sound="invalid")).status_code, 400)
+        with patch("Backend.news.public_fetch", return_value=(rss("TinyASR speech", "NewModel release"), "text/xml", "", "https://example.org/feed")):
+            self.news.refresh(fid)
+        event = next(e for e in self.events if e["category"] == "Models")
+        self.assertEqual(event["sound"], "bell")
+        self.assertTrue(event["alert"])
+        self.assertIn("NewModel", event["summary"])
+        self.automation.notify_news("news-test", event)
+        note = self.client.get("/api/automation/notifications").json["notifications"][0]
+        self.assertTrue(note["message"].startswith("[RKHS] (Checkout) : NewModel release"))
+        self.assertIn("Speech recognition research", note["message"])
+        self.assertEqual(note["sound"], "bell")
+        self.assertEqual(note["url"], event["url"])
+        self.assertEqual(note["topic"], "Models")
+        self.automation.action({"type": "notification.inbox", "message": "{category}: {title}"},
+                               {"trigger": "news.article.matched", "payload": event}, "workflow-test")
+        notes = self.client.get("/api/automation/notifications").json["notifications"]
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(all(n["sound"] == "bell" for n in notes))
+
     def test_topics_opml_and_automation(self):
         _, article = self.ingest()
         topic = dict(name="Research", color="#123456", keywords=["TinyASR"], exclude=[], enabled=True, alert=True)

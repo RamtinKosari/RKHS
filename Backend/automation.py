@@ -12,6 +12,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Blueprint, jsonify, request
@@ -33,6 +34,26 @@ FILTERS = {
     "creative.document.saved": ("drawing", "diagram", "moodboard", "storyboard"),
 }
 log = logging.getLogger(__name__)
+
+
+def news_excerpt(value):
+    """Select a short extract from the publisher's plain-text feed summary."""
+    text = " ".join(str(value or "").split())
+    sentences = re.split(r"(?<=[.!?…])\s+", text)
+    excerpt = "\n".join(sentences[:3])
+    if len(excerpt) > 380:
+        excerpt = excerpt[:377].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return excerpt
+
+
+def public_notice_url(value):
+    try:
+        p = urlsplit(str(value or ""))
+        if p.scheme in ("http", "https") and p.hostname and not p.username and not p.password:
+            return p.geturl()
+    except ValueError:
+        pass
+    return ""
 
 
 def safe_relative(value):
@@ -173,10 +194,29 @@ class Automation:
         with self.store.transaction() as db:
             db.put("runs", key, run)
 
-    def notify(self, key, message):
+    def notify(self, key, message, *, sound="chime", topic="", url=""):
+        if not message.startswith("[RKHS] (Checkout) :"):
+            message = "[RKHS] (Checkout) : " + message
+        if sound not in ("chime", "bell", "pulse", "digital", "silent"):
+            sound = "chime"
         with self.store.transaction() as db:
             if not db.get("notifications", key):
-                db.put("notifications", key, dict(message=message, created=time.time(), read=False))
+                db.put("notifications", key, dict(message=message, created=time.time(), read=False,
+                                                   sound=sound, topic=topic, url=public_notice_url(url)))
+
+    def notify_news(self, key, payload, heading=None, includes_excerpt=False):
+        title = str(payload.get("title") or "News update")
+        topic = str(payload.get("category") or "")
+        source = str(payload.get("source") or "")
+        parts = [heading or title]
+        excerpt = news_excerpt(payload.get("summary"))
+        if excerpt and not includes_excerpt and excerpt != parts[0]:
+            parts.append(excerpt)
+        if topic:
+            parts.append("Topic: " + topic)
+        if source:
+            parts.append("Source: " + source)
+        self.notify(key, "\n".join(parts), sound=payload.get("sound", "chime"), topic=topic, url=payload.get("url"))
 
     def action(self, action, event, run_key):
         kind = action["type"]
@@ -259,9 +299,17 @@ class Automation:
                 db.execute("INSERT OR IGNORE INTO items VALUES (?, ?)", (task_id, json.dumps(item)))
             return "Created Planner task: " + title
         if kind == "notification.inbox":
-            message = action["message"].replace("{title}", str(payload.get("title") or event["trigger"])).replace(
-                "{category}", str(payload.get("category") or "")).replace("{kind}", str(payload.get("kind") or ""))[:500]
-            self.notify(token, message)
+            template = action["message"]
+            values = dict(title=payload.get("title") or event["trigger"], category=payload.get("category") or "",
+                          kind=payload.get("kind") or "", summary=news_excerpt(payload.get("summary")),
+                          source=payload.get("source") or "", url=public_notice_url(payload.get("url")))
+            message = template
+            for field, value in values.items():
+                message = message.replace("{" + field + "}", str(value))
+            if event["trigger"] == "news.article.matched":
+                self.notify_news(token, payload, message[:500], "{summary}" in template)
+            else:
+                self.notify(token, message[:500])
             return "Added inbox notification"
         if kind == "finance.budget_alert":
             if payload.get("kind") != "expense":

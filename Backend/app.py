@@ -1,5 +1,6 @@
 import os
 import json
+import hashlib
 import shutil
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
@@ -53,11 +54,12 @@ app.register_blueprint(make_chat_blueprint())
 automation = Automation(lambda: UPLOAD_FOLDER)
 
 def news_match(event):
+    event = dict(event)
     alert = event.pop("alert", False)
     automation.emit("news.article.matched", event)
     if alert:
-        automation.notify("news-" + event["id"] + "-" + event["category"],
-                          event["category"] + ": " + event["title"])
+        topic_key = hashlib.sha256(event["category"].encode()).hexdigest()[:16]
+        automation.notify_news("news-" + event["id"] + "-" + topic_key, event)
 
 news = News(on_match=news_match)
 automation.news_digest = news.digest

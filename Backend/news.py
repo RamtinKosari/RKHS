@@ -98,6 +98,7 @@ def valid_model_feed(url):
             and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", query["author"][0])))
 
 
+NOTIFICATION_SOUNDS = ("chime", "bell", "pulse", "digital", "silent")
 TOPICS = [
     ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
     ("Small & local models", "#0ea5e9", ["small language model", "small language models", "SLM", "quantization", "quantisation", "on-device", "edge AI", "low-resource", "GGUF", "distillation", "efficient language"]),
@@ -480,7 +481,8 @@ class News:
                              "venue": "TEXT NOT NULL DEFAULT ''", "authors": "TEXT NOT NULL DEFAULT ''",
                              "date_inferred": "INTEGER NOT NULL DEFAULT 0", "venue_edited": "INTEGER NOT NULL DEFAULT 0"},
                 "topics": {"scope": "TEXT NOT NULL DEFAULT 'all'", "description": "TEXT NOT NULL DEFAULT ''",
-                           "match_mode": "TEXT NOT NULL DEFAULT 'any'", "venues": "TEXT NOT NULL DEFAULT '[]'"},
+                           "match_mode": "TEXT NOT NULL DEFAULT 'any'", "venues": "TEXT NOT NULL DEFAULT '[]'",
+                           "sound": "TEXT NOT NULL DEFAULT 'chime'"},
             }
             if any(set(columns) - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                    for table, columns in additions.items()):
@@ -634,8 +636,8 @@ class News:
                                 if feed["last_success"]:
                                     for topic in matched:
                                         notifications.append(dict(id=ident, title=item["title"], source=feed["name"],
-                                                                  url=item["url"], category=topic["name"], kind=topic["name"],
-                                                                  alert=bool(topic["alert"])))
+                                                                  url=item["url"], summary=item["summary"][:3000], category=topic["name"], kind=topic["name"],
+                                                                  sound=topic["sound"], alert=bool(topic["alert"])))
                             db.execute("UPDATE feeds SET last_fetch=?,last_success=?,error=NULL WHERE id=?", (now, now, feed["id"]))
                         if self.on_match:
                             for event in notifications:
@@ -1067,6 +1069,11 @@ def make_blueprint(news):
         threading.Thread(target=news.refresh, args=(ident,), daemon=True, name="rkhs-news-refresh").start()
         return jsonify(queued=True), 202
 
+    @bp.get("/topics")
+    def list_topics():
+        with news.connect() as db:
+            return jsonify(topics=[topic_json(r) for r in db.execute("SELECT * FROM topics ORDER BY name")])
+
     @bp.route("/topics", methods=["POST"])
     @bp.route("/topics/<int:ident>", methods=["PUT", "DELETE"])
     def topic(ident=None):
@@ -1089,12 +1096,15 @@ def make_blueprint(news):
                 raise ValueError("Invalid topic scope or match mode.")
             if not keywords and not description and not venues:
                 raise ValueError("Add a keyword, an interest description or a venue.")
+            sound = data.get("sound", "chime")
+            if sound not in NOTIFICATION_SOUNDS:
+                raise ValueError("Invalid notification sound.")
             values = (name, color, json.dumps(keywords), json.dumps(exclude),
-                      as_bool(data.get("enabled", True)), as_bool(data.get("alert", False)), scope, description, mode, json.dumps(venues))
+                      as_bool(data.get("enabled", True)), as_bool(data.get("alert", False)), scope, description, mode, json.dumps(venues), sound)
             if ident is None:
-                ident = db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert,scope,description,match_mode,venues) VALUES (?,?,?,?,?,?,?,?,?,?)", values).lastrowid
+                ident = db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert,scope,description,match_mode,venues,sound) VALUES (?,?,?,?,?,?,?,?,?,?,?)", values).lastrowid
             else:
-                db.execute("UPDATE topics SET name=?,color=?,keywords=?,exclude=?,enabled=?,alert=?,scope=?,description=?,match_mode=?,venues=? WHERE id=?", (*values, ident))
+                db.execute("UPDATE topics SET name=?,color=?,keywords=?,exclude=?,enabled=?,alert=?,scope=?,description=?,match_mode=?,venues=?,sound=? WHERE id=?", (*values, ident))
             news.rebuild_topics(db)
         return jsonify(id=ident)
 
