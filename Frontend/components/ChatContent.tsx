@@ -1,10 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X } from "lucide-react"
+import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X, Languages } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import ChatTranslation from "./ChatTranslation"
 import { analyzeVoice, LiveDictation, PendingVoice, SpeechTranscript, VoicePlayer, VoiceRecorder, type VoiceInfo } from "./ChatVoice"
 import { createCrypto, decryptFile, decryptMessage, encryptFile, encryptText, newFileId, unlockCrypto, derivePassword, type FileSecret, type Keyring } from "@/lib/chat-crypto"
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
@@ -142,6 +143,7 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
   onEdit: (m: ChatMessage) => void; onDelete: (m: ChatMessage) => void; onReact: (m: ChatMessage, emoji: string) => void
 }) {
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
+  const [translate, setTranslate] = useState(false)
   const date = new Date(m.createdAt)
   return <article className={cn("group flex gap-3 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none", m.mine && "flex-row-reverse")}>
     <Avatar key={m.avatar || m.author} name={m.author} src={m.avatar} />
@@ -158,6 +160,7 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
           {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} ring={ring} ensureIdentity={ensureIdentity} />)}
         </>}
       </div>
+      {translate && !ring && m.body && <ChatTranslation text={m.body} />}
       {!m.deleted && <div className="relative flex flex-wrap items-center gap-1">
         {m.reactions.map((r) => <button key={r.emoji} className={cn("rounded-full border px-2 py-0.5 text-xs", r.mine && "border-primary bg-primary/10")}
           onClick={() => onReact(m, r.emoji)}>{r.emoji} {r.count}</button>)}
@@ -167,6 +170,9 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
           {REACTIONS.map((emoji) => <button key={emoji} className="rounded px-2 py-1 hover:bg-muted" onClick={() => { onReact(m, emoji); setMenu(null) }}>{emoji}</button>)}</div>}
         {menu === "actions" && <div className="absolute top-full z-10 min-w-32 rounded-lg border bg-background p-1 shadow-lg">
           <button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onReply(m); setMenu(null) }}><Reply className="size-4" /> Reply</button>
+          {m.body && <button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" disabled={!!ring}
+            title={ring ? "Server translation cannot access encrypted messages." : undefined}
+            onClick={() => { setTranslate(!translate); setMenu(null) }}><Languages className="size-4" /> {translate ? "Hide translation" : "Translate"}</button>}
           {m.mine && <><button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onEdit(m); setMenu(null) }}><Pencil className="size-4" /> Edit</button>
             <button className="flex w-full items-center gap-2 rounded p-2 text-sm text-destructive hover:bg-muted" onClick={() => { onDelete(m); setMenu(null) }}><Trash2 className="size-4" /> Delete</button></>}
         </div>}
