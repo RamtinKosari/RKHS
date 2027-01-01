@@ -15,7 +15,7 @@ const extraDevOrigins = (process.env.RKHS_DEV_ORIGINS || "")
   .filter(Boolean)
 
 const nextConfig = {
-  allowedDevOrigins: ["192.168.1.102", "102.168.1.102", "192.168.1.103", ...extraDevOrigins],
+  allowedDevOrigins: ["localhost", "127.0.0.1", "192.168.1.102", "102.168.1.102", "192.168.1.103", ...extraDevOrigins],
   turbopack: {
     root: path.resolve(__dirname),
   },
