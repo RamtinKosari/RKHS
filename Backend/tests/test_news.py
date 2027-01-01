@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
-from Backend.news import MAX_RESPONSE, TECH_FEEDS, GENERAL_TECH_FEEDS, SPEECH_NEWS_FEEDS, MODEL_NEWS_FEEDS, HF_MODEL_AUTHORS, model_feed_url, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
+from Backend.news import MAX_RESPONSE, TECH_FEEDS, GENERAL_TECH_FEEDS, SPEECH_NEWS_FEEDS, MODEL_NEWS_FEEDS, HF_MODEL_AUTHORS, VISION_NEWS_FEEDS, VISION_PAPERS, DISCOVERY_AUTHORS, DISCOVERY_QUERIES, VISION_TOPICS, discovery_url, valid_model_feed, model_feed_url, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
 from Backend.automation import Automation, make_blueprint as automation_blueprint
 
 
@@ -70,7 +70,7 @@ class NewsTests(unittest.TestCase):
 
     def test_technology_sources_migrate_once_and_show_counts(self):
         with self.news.connect() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS) + len(GENERAL_TECH_FEEDS) + len(SPEECH_NEWS_FEEDS) + len(MODEL_NEWS_FEEDS) + len(HF_MODEL_AUTHORS))
+            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS) + len(GENERAL_TECH_FEEDS) + len(SPEECH_NEWS_FEEDS) + len(MODEL_NEWS_FEEDS) + len(HF_MODEL_AUTHORS) + len(VISION_NEWS_FEEDS) + len(DISCOVERY_AUTHORS) + len(DISCOVERY_QUERIES))
             db.execute("DELETE FROM feeds WHERE url=?", (TECH_FEEDS[0][1],))
             db.execute("DELETE FROM meta WHERE key='technology_sources_v1'")
         with self.news.connect() as db:
@@ -135,6 +135,50 @@ class NewsTests(unittest.TestCase):
         with patch("Backend.news.public_fetch", return_value=(data, "application/json", "", model_feed_url("Example"))):
             self.news.refresh(good.json["id"])
         self.assertEqual(self.client.get(self.base + "/articles?q=TinyASR").json["total"], 1)
+
+    def test_vision_discovery_migration_and_backfill(self):
+        _, article = self.ingest()
+        with self.news.connect() as db:
+            db.execute("UPDATE articles SET title='New object detection model',summary='' WHERE id=?", (article["id"],))
+            db.execute("DELETE FROM topics WHERE name='Vision · Detection'")
+            db.execute("DELETE FROM meta WHERE key='vision_model_discovery_v1'")
+            db.execute("DELETE FROM feeds WHERE url=?", (VISION_NEWS_FEEDS[0][1],))
+        with self.news.connect() as db:
+            topic = db.execute("SELECT id FROM topics WHERE name='Vision · Detection'").fetchone()[0]
+            self.assertIsNotNone(db.execute("SELECT 1 FROM article_topics WHERE article_id=? AND topic_id=?", (article["id"], topic)).fetchone())
+            self.assertIsNotNone(db.execute("SELECT 1 FROM feeds WHERE url=?", (VISION_NEWS_FEEDS[0][1],)).fetchone())
+            for _, url, _ in VISION_PAPERS:
+                self.assertEqual(db.execute("SELECT category FROM feeds WHERE url=?", (url,)).fetchone()[0], "paper")
+            db.execute("DELETE FROM feeds WHERE url=?", (VISION_NEWS_FEEDS[0][1],))
+            db.execute("UPDATE topics SET alert=1 WHERE id=?", (topic,))
+        with self.news.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM feeds WHERE url=?", (VISION_NEWS_FEEDS[0][1],)).fetchone())
+            self.assertEqual(db.execute("SELECT alert FROM topics WHERE id=?", (topic,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM topics WHERE name LIKE 'Vision · %'").fetchone()[0], 5)
+
+    def test_model_discovery_queries_and_metadata(self):
+        for _, key, value in DISCOVERY_QUERIES:
+            url = discovery_url(key, value)
+            self.assertTrue(valid_model_feed(url))
+            with self.news.connect() as db:
+                self.assertIsNotNone(db.execute("SELECT 1 FROM feeds WHERE url=?", (url,)).fetchone())
+            response = self.client.post(self.base + "/feeds", json={"name": "Custom", "kind": "hf_models", "url": url.replace("limit=30", "limit=10")})
+            self.assertEqual(response.status_code, 200, response.json)
+        for url in ("https://huggingface.co/api/models", "https://huggingface.co/api/models?search=bad%2Fvalue",
+                    "https://huggingface.co/api/models?author=a&author=b", "https://huggingface.co.evil.org/api/models?search=ocr"):
+            self.assertFalse(valid_model_feed(url))
+        data = json.dumps([
+            {"id": "PaddlePaddle/PP-OCRv6", "pipeline_tag": "image-to-text",
+             "tags": ["license:apache-2.0", "ocr", "document-understanding"]},
+            {"id": "Other/Private", "private": True},
+            {"id": "Other/Gated", "gated": "auto"},
+            {"id": "Other/Disabled", "disabled": True}
+        ]).encode()
+        items = parse_feed(data, "hf_models", "")
+        self.assertEqual(len(items), 2)
+        self.assertIn("gated", items[1]["summary"])
+        self.assertIn("apache-2.0", items[0]["summary"])
+        self.assertIn("OCR", items[0]["summary"])
 
     def test_ingestion_search_events_and_errors(self):
         fid, article = self.ingest()

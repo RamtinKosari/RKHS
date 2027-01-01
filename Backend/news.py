@@ -93,11 +93,60 @@ def model_feed_url(author):
 def valid_model_feed(url):
     p = urlsplit(url)
     query = parse_qs(p.query)
+    selectors = [key for key in ("author", "search", "pipeline_tag") if key in query]
     return (p.scheme == "https" and p.netloc == "huggingface.co" and p.path == "/api/models"
-            and len(query.get("author", [])) == 1
-            and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", query["author"][0])))
+            and bool(selectors) and all(len(query[key]) == 1 and
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", query[key][0]) for key in selectors))
 
 
+
+VISION_NEWS_FEEDS = [
+    ("Roboflow Blog", "https://blog.roboflow.com/rss/", "rss"),
+    ("Simon Willison", "https://simonwillison.net/atom/everything/", "rss"),
+    ("Latent Space", "https://www.latent.space/feed", "rss"),
+    ("Interconnects", "https://interconnects.ai/feed", "rss"),
+    ("Ahead of AI", "https://magazine.sebastianraschka.com/feed", "rss"),
+    ("Mistral AI", "https://mistral.ai/news/rss", "rss"),
+    ("llama.cpp Releases", "https://github.com/ggml-org/llama.cpp/releases.atom", "rss"),
+    ("Ollama Releases", "https://github.com/ollama/ollama/releases.atom", "rss"),
+    ("vLLM Releases", "https://github.com/vllm-project/vllm/releases.atom", "rss"),
+    ("Ultralytics Releases", "https://github.com/ultralytics/ultralytics/releases.atom", "rss"),
+    ("PaddleOCR Releases", "https://github.com/PaddlePaddle/PaddleOCR/releases.atom", "rss"),
+]
+VISION_PAPERS = [
+    ("arXiv · Computer Vision", "https://rss.arxiv.org/rss/cs.CV", "rss"),
+    ("arXiv · Artificial Intelligence", "https://rss.arxiv.org/rss/cs.AI", "rss"),
+]
+DISCOVERY_AUTHORS = (
+    "google", "openai", "microsoft", "PaddlePaddle", "Ultralytics", "Roboflow", "facebook",
+    "PekingU", "Salesforce", "deepseek-ai", "mistralai", "allenai", "HuggingFaceTB", "unsloth", "ggml-org",
+)
+DISCOVERY_QUERIES = (
+    ("Object detection", "pipeline_tag", "object-detection"),
+    ("Image segmentation", "pipeline_tag", "image-segmentation"),
+    ("Keypoint detection", "pipeline_tag", "keypoint-detection"),
+    ("Zero-shot detection", "pipeline_tag", "zero-shot-object-detection"),
+    ("Image classification", "pipeline_tag", "image-classification"),
+    ("OCR", "search", "ocr"),
+    ("Pose", "search", "pose"),
+    ("Function calling", "search", "function-calling"),
+    ("Tool calling", "search", "tool-calling"),
+)
+
+
+def discovery_url(key, value):
+    return f"https://huggingface.co/api/models?{key}={value}&sort=createdAt&direction=-1&limit=30&full=true"
+
+
+VISION_TOPICS = [
+    ("Vision · Detection", "#0ea5e9", ["object detection", "object-detection", "YOLO", "YOLOv8", "YOLOv9", "YOLOv10", "YOLOv11", "YOLO26", "DETR", "RT-DETR", "RF-DETR", "grounding dino", "bounding box"]),
+    ("Vision · OCR", "#06b6d4", ["OCR", "PaddleOCR", "text recognition", "text-recognition", "document parsing", "document understanding", "Docling"]),
+    ("Vision · Recognition", "#22c55e", ["image recognition", "visual recognition", "image classification", "face recognition", "visual grounding", "vision language", "vision-language", "VLM"]),
+    ("LLM · Local inference", "#64748b", ["local LLM", "local language model", "llama.cpp", "Ollama", "GGUF", "MLX", "quantized", "on-device", "CPU inference"]),
+    ("Vision · Pose", "#8b5cf6", ["pose estimation", "pose-estimation", "pose detection", "keypoint detection", "keypoints", "human pose"]),
+    ("Vision · Segmentation", "#ec4899", ["image segmentation", "image-segmentation", "instance segmentation", "semantic segmentation", "segment anything", "SAM 2", "SAM 3"]),
+    ("LLM · Tool calling", "#f97316", ["tool calling", "tool-calling", "function calling", "function-calling", "tool use", "tool-use", "FunctionGemma", "xLAM"]),
+]
 NOTIFICATION_SOUNDS = ("chime", "bell", "pulse", "digital", "silent")
 TOPICS = [
     ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
@@ -322,7 +371,7 @@ def parse_feed(data, kind, base):
             raise ValueError("Invalid Hugging Face model response.")
         result = []
         for row in rows[:100]:
-            if not isinstance(row, dict) or row.get("private") or row.get("gated") or row.get("disabled"):
+            if not isinstance(row, dict) or row.get("private") or row.get("disabled"):
                 continue
             ident = row.get("id") or row.get("modelId")
             if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", ident):
@@ -330,10 +379,29 @@ def parse_feed(data, kind, base):
             created = date_stamp(row.get("createdAt")) or date_stamp(row.get("lastModified"))
             task = row.get("pipeline_tag") or "Not specified"
             tags = row.get("tags") or []
+            if not isinstance(tags, list):
+                tags = []
             license_name = next((t[8:] for t in tags if isinstance(t, str) and t.startswith("license:")), "")
             summary = "Hugging Face model card · Task: " + str(task)
             if license_name:
-                summary += " · License: " + license_name
+                summary += " · License: " + license_name[:100]
+            if row.get("gated"):
+                summary += " · Access: gated, accept publisher terms on Hugging Face"
+            relevant = []
+            for tag in [str(task), *tags]:
+                if not isinstance(tag, str) or len(tag) > 80:
+                    continue
+                if re.search(r"ocr|pose|keypoint|segment|detection|vision|function.call|tool.call|tool.use|gguf|onnx", tag, re.I):
+                    readable = tag.replace("-", " ").replace("_", " ")
+                    if readable not in relevant:
+                        relevant.append(readable)
+            # Some model families omit task tags in their Hub metadata.
+            for pattern, label in ((r"paddleocr|pp[-_]?ocr|\bocr", "OCR"), (r"yolo", "YOLO"),
+                                   (r"r[f-t]*[-_]?detr", "DETR"), (r"functiongemma|xlam", "function calling")):
+                if re.search(pattern, ident, re.I) and label not in relevant:
+                    relevant.append(label)
+            if relevant:
+                summary += " · Tags: " + ", ".join(relevant[:12])
             result.append(dict(title=ident, url="https://huggingface.co/" + ident,
                                summary=summary, published=created or time.time(), score=None, image_url="",
                                venue="", authors=ident.split("/")[0], date_inferred=created is None))
@@ -529,6 +597,26 @@ class News:
                     for name, url, kind in sources:
                         db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
                                    (name, url, kind))
+            if not db.execute("SELECT 1 FROM meta WHERE key='vision_model_discovery_v1'").fetchone():
+                if db.execute("INSERT OR IGNORE INTO meta VALUES ('vision_model_discovery_v1','1')").rowcount:
+                    sources = VISION_NEWS_FEEDS + VISION_PAPERS
+                    sources += [(f"Hugging Face · {author}", model_feed_url(author), "hf_models") for author in DISCOVERY_AUTHORS]
+                    sources += [(f"Hugging Face · {label}", discovery_url(key, value), "hf_models")
+                                for label, key, value in DISCOVERY_QUERIES]
+                    for name, url, kind in sources:
+                        category = "paper" if "arxiv.org/" in url else "technology"
+                        db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,?)",
+                                   (name, url, kind, category))
+                    added_topics = []
+                    for name, color, keywords in VISION_TOPICS:
+                        if not db.execute("SELECT 1 FROM topics WHERE name=?", (name,)).fetchone():
+                            ident = db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert) VALUES (?,?,?,?,1,0)",
+                                               (name, color, json.dumps(keywords), "[]")).lastrowid
+                            added_topics.append(db.execute("SELECT * FROM topics WHERE id=?", (ident,)).fetchone())
+                    if added_topics:
+                        for article in db.execute("SELECT id,title,summary,category,venue FROM articles").fetchall():
+                            self.match_article(db, article["id"], article["title"] + " " + article["summary"],
+                                               added_topics, article["category"], article["venue"])
             self.ensure_search_index(db)
             yield db
             db.commit()
@@ -613,6 +701,9 @@ class News:
                                 ident = hashlib.sha256(item["url"].encode()).hexdigest()[:32]
                                 exists = db.execute("SELECT venue FROM articles WHERE id=?", (ident,)).fetchone()
                                 if exists:
+                                    if feed["kind"] == "hf_models":
+                                        db.execute("UPDATE articles SET summary=? WHERE id=? AND summary<>?",
+                                                   (item["summary"], ident, item["summary"]))
                                     db.execute("""UPDATE articles SET score=coalesce(?,score),
                                         image_url=CASE WHEN image_url='' THEN ? ELSE image_url END,
                                         venue=CASE WHEN venue='' AND venue_edited=0 THEN ? ELSE venue END,
@@ -1031,7 +1122,7 @@ def make_blueprint(news):
             if kind == "hf_papers" and url != "https://huggingface.co/api/daily_papers":
                 raise ValueError("Daily Papers requires the Hugging Face API URL.")
             if kind == "hf_models" and not valid_model_feed(url):
-                raise ValueError("Model feeds require a Hugging Face models API URL with an author.")
+                raise ValueError("Model feeds require a Hugging Face models API URL with an author, search or pipeline_tag.")
             category = data.get("category", "paper" if kind == "hf_papers" or "arxiv.org/" in url else "technology")
             if category not in ("paper", "technology"):
                 raise ValueError("Invalid news category.")
