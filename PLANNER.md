@@ -9,6 +9,14 @@ The Planner tab brings tasks, events and study blocks into one calendar. Open it
 - Repeat items daily, weekly, monthly or yearly, with an optional last date. Monthly and yearly repeats use the last valid day when the original day does not exist in that month.
 - Select an item to edit or delete the entire series. Changing the schedule clears per-occurrence task statuses. Completing a repeating task affects that occurrence only.
 - The **Board** shows all non-repeating tasks and repeating tasks in the displayed week. Drag cards between columns or use the status picker.
+- Week and month views use compact, single-line entries. Select **+ N more** to see every item for a busy day. Select an entry to edit it, or use its check mark to complete or reopen a task.
+
+## Projects and priorities
+
+- Open **Projects** to create, rename, color or delete projects. Select a project to see its tasks, or choose **All tasks** or **No project**.
+- Assign a project, priority and optional color in the item editor. An automatic color uses the project color when available, otherwise the item type.
+- The Projects view groups tasks by Urgent, High, Normal and Low priority. Drag tasks between groups to change priority or within a group to reorder them. The arrow buttons and priority picker provide keyboard alternatives.
+- Deleting a project keeps its items and clears their project assignment. Existing items start with Normal priority and no project.
 
 Times are entered in the item's IANA time zone, which defaults to the browser's zone. Calendar views display times in the browser's zone. Recurrences retain their local wall time across daylight-saving changes.
 
