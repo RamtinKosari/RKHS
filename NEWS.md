@@ -46,7 +46,13 @@ Reading statistics count time while the reader is open in a visible browser tab.
 
 ## Automation
 
-Enable **Notify in Automation inbox** on a topic to receive an inbox notice for newly discovered matches. The initial fetch of each subscription does not generate alerts. A new match also emits **News matches a topic**, which can trigger a workflow. An optional topic-name filter is case-sensitive. Templates support {title}, {category} and {kind}.
+Enable **Notify in Automation inbox** on a topic to receive an inbox notice for newly discovered matches. Choose a notification sound on the topic and use **Preview** to hear it. New messages use the prefix `[RKHS] (Checkout) :` and include up to three sentences from the publisher’s feed summary, the source and an article link. RKHS uses the available feed text and does not fetch the full article for notifications.
+
+The Automation inbox can filter by an existing News topic. The News matches a topic workflow trigger also offers a topic selector. A direct topic alert and a workflow that sends an inbox notification can both fire, so enable one if you want to avoid duplicates.
+
+Sound is enabled by default in each browser. Use **Automation → Inbox** to mute, enable or test it. Browsers may require a click before playing audio. The RKHS page must be open to hear alerts. The alert panel checks every 30 seconds and skips sounds for notifications already present when the page loads.
+
+The initial fetch of each subscription does not generate alerts. A new match also emits **News matches a topic**, which can trigger a workflow. An optional topic-name filter is case-sensitive. Templates support {title}, {category}, {kind}, {summary}, {source} and {url}.
 
 A scheduled workflow can use **Create weekly news digest** to write a Markdown report of the last seven days of matching articles to Storage under Reports/News. The report uses local data and does not fetch publishers again.
 

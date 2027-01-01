@@ -40,3 +40,9 @@ Anyone with server access can manage workflows and run actions. Use RKHS on a tr
 ```bash
 python3 -m unittest Backend.tests.test_studios -v
 ```
+
+## News notifications
+
+In News → Topics, enable inbox notifications and select a sound for each topic. Automation’s News matches a topic trigger can select an existing topic. The inbox also filters by topic. News notification actions append a short excerpt from the feed summary and link to the source. Templates support {title}, {category}, {kind}, {summary}, {source} and {url}.
+
+Use Automation → Inbox to test or mute sounds in the current browser. Audio requires an open RKHS page and may require a browser interaction first. Existing notifications do not replay when the page opens.
