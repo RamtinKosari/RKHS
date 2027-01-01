@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Tags, Rss, Sparkles } from "lucide-react"
+import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Radar, Tags, Rss, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,15 +12,17 @@ import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
 import NewsStats from "./news/NewsStats"
 import NewsImage from "./news/NewsImage"
+import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
   { id: "unread", label: "Unread", icon: CircleDot }, { id: "saved", label: "Saved", icon: Bookmark }, { id: "favorites", label: "Favorites", icon: Star },
   { id: "offline", label: "Offline", icon: Archive }, { id: "collections", label: "Collections", icon: FolderOpen },
   { id: "topics", label: "Topics", icon: Tags }, { id: "feeds", label: "Feeds", icon: Rss },
+  { id: "radar", label: "Research Radar", icon: Radar },
   { id: "stats", label: "Statistics", icon: Activity }, { id: "settings", label: "Settings", icon: Settings2 },
 ]
 export default function NewsContent() {
@@ -143,6 +145,7 @@ export default function NewsContent() {
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
+        {section === "radar" && <ResearchRadar onOpen={setArticle} />}
         {section === "stats" && <NewsStats revision={revision} onError={setError} />}
         {listSection && overview && <>
           <div className="flex flex-wrap items-center justify-between gap-2">

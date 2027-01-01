@@ -97,3 +97,7 @@ Keep tokens server-side, provide disconnect and data-deletion controls, and avoi
 ```bash
 python3 -m unittest Backend.tests.test_news -v
 ```
+
+## Research Radar
+
+Open a paper and choose **Track in Radar**. Research Radar resolves its title against OpenAlex and checks up to 50 recent citing works daily while the News worker runs. Refresh, pause, mark updates read or remove a watch in Radar. The first successful check establishes a baseline. Later discoveries appear as new. Exact normalized title matching can fail or be ambiguous, and OpenAlex coverage may lag publication. Watches retain their source papers during automatic pruning. The public OpenAlex API has usage limits. Network failures appear on the watch.

@@ -27,8 +27,10 @@ from flask import Blueprint, Response, jsonify, request
 
 if __package__:
     from .utilities_developer import PinnedConnection
+    from .news_radar import register_radar, refresh_due_watches
 else:
     from utilities_developer import PinnedConnection
+    from news_radar import register_radar, refresh_due_watches
 
 log = logging.getLogger(__name__)
 MAX_RESPONSE = 4 * 1024 * 1024
@@ -751,9 +753,11 @@ class News:
             row = db.execute("SELECT value FROM meta WHERE key='retention_days'").fetchone()
             days = int(row[0]) if row else 0
             if days:
+                from_radar = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_watches'").fetchone()
+                protected = " AND id NOT IN (SELECT article_id FROM research_watches)" if from_radar else ""
                 db.execute("""DELETE FROM articles WHERE added < ? AND saved=0 AND favorite=0 AND note=''
                            AND highlights='[]' AND body='' AND id NOT IN (SELECT article_id FROM collection_items)
-                           AND id NOT IN (SELECT article_id FROM reading)""", (time.time() - days * 86400,))
+                           AND id NOT IN (SELECT article_id FROM reading)""" + protected, (time.time() - days * 86400,))
 
     def digest(self):
         """Generate a local digest from the last seven days of indexed articles."""
@@ -783,6 +787,7 @@ class News:
                 while True:
                     try:
                         self.refresh(due_only=True)
+                        refresh_due_watches(self, public_fetch)
                     except Exception:
                         log.exception("News worker failed")
                     self.wake.wait(60)
@@ -1345,4 +1350,5 @@ def make_blueprint(news):
         news.wake.set()
         return jsonify(imported=count)
 
+    register_radar(bp, news, public_fetch)
     return bp

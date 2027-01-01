@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Archive, Bookmark, ExternalLink, Languages, Maximize2, Minimize2, NotebookPen, Star, Trash2 } from "lucide-react"
+import { Archive, Bookmark, ExternalLink, Languages, Maximize2, Minimize2, NotebookPen, Radar, Star, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { studioApi } from "@/lib/studio-api"
@@ -23,6 +23,7 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
   const [note, setNote] = useState("")
   const [venue, setVenue] = useState("")
   const [error, setError] = useState("")
+  const [tracked, setTracked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [wide, setWide] = useState(false)
   const [tab, setTab] = useState<"read" | "notes" | "translate">("read")
@@ -37,6 +38,11 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
     studioApi<{ article: Article }>("news/articles/" + id).then(async d => {
       if (!live) return
       setArticle(d.article); setNote(d.article.note || ""); setVenue(d.article.venue || "")
+      if (d.article.category === "paper") {
+        void studioApi<{ items: { article_id: string }[] }>("news/radar").then(r => {
+          if (live) setTracked(r.items.some(w => w.article_id === id))
+        }).catch(() => {})
+      }
       if (!d.article.read) {
         try {
           const result = await studioApi<{ article: Article }>("news/articles/" + id, "PATCH", { read: true })
@@ -103,6 +109,12 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
       setSelection(null); window.getSelection()?.removeAllRanges()
     }
   }
+  async function trackPaper() {
+    setBusy(true); setError("")
+    try { await studioApi("news/radar", "POST", { article_id: id }); setTracked(true) }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not track paper") }
+    finally { setBusy(false) }
+  }
   async function removeLink() {
     if (!window.confirm("Remove this LinkedIn link and its notes from News?")) return
     setBusy(true); setError("")
@@ -145,6 +157,7 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ favorite: !article.favorite })}><Star className={cn("size-4", article.favorite && "fill-amber-400 text-amber-400")} /> Favorite</Button>
           {!article.manual && <Button size="sm" variant="outline" disabled={busy || article.cached} onClick={() => void cache()}><Archive className="size-4" />{article.cached ? "Available offline" : "Cache article"}</Button>}
           {!!article.manual && <Button size="sm" variant="outline" disabled={busy} onClick={() => void removeLink()}><Trash2 className="size-4" /> Remove link</Button>}
+          {article.category === "paper" && <Button size="sm" variant="outline" disabled={busy || tracked} onClick={() => void trackPaper()}><Radar className="size-4" />{tracked ? "Tracking paper" : "Track in Radar"}</Button>}
           {article.category === "paper" && arxivPdf(article.url) && <Button size="sm" variant="outline" asChild><a href={arxivPdf(article.url)} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Paper PDF</a></Button>}
           <Button size="sm" variant="outline" asChild><a href={article.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Publisher</a></Button>
           <Button size="icon-sm" variant="ghost" aria-label={wide ? "Exit full screen" : "Full screen reader"} onClick={() => setWide(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</Button>
