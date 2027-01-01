@@ -28,6 +28,14 @@ The dashboard shows unread counts, followed topics, recent articles and top comm
 
 Paper cards show available authors and venue information. Open a paper to read its abstract, save notes, visit the publisher or open an arXiv PDF when available. Edit an individual paper's journal in **Notes**. Journal information is only as complete as the feed metadata or your edits. The Papers view can filter by journal or venue.
 
+## LinkedIn discoveries
+
+Use **Add LinkedIn post** at the top of News to save a LinkedIn link. Paste a title, optional author and any excerpt you have permission to keep. Choose Technology or Papers. The entry is bookmarked, matched against your enabled topics and available for notes, highlights and translation. Its date is the time you saved it. Use **Remove link** in the reader to delete the entry and its notes.
+
+RKHS does not sign in to LinkedIn, fetch the post or its images, or monitor your personal feed. Open the original link to see the full post. If a post links to a paper or a publisher’s announcement, you can also follow that publisher’s public feed for automatic updates.
+
+LinkedIn’s [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api) requires permissions and restricts organization access to eligible page roles. Access to member posts is restricted. The API does not provide general access to a personal home feed. LinkedIn’s [prohibited software guidance](https://www.linkedin.com/help/linkedin/answer/a1341387/prohibition-of-scraping-software?lang=en) prohibits unauthorized scraping and automation. An approved organization integration would require separate authorization and is not included here.
+
 ## Dates and images
 
 The dashboard, Technology and Papers views start with the **last 7 days**. Use the date selector for Today, This week, Last 7/30/90 days or all stored dates. This week starts on Monday in the browser's local time zone. The rolling seven-day window includes the preceding seven 24-hour periods. Saved, favorite and offline lists start with all stored dates.
