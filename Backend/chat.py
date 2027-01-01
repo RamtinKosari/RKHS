@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 CREATE TABLE IF NOT EXISTS rooms (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
- invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL
+ invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id)
 );
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL
@@ -181,7 +181,8 @@ def make_blueprint(data_dir=None):
                            (room_id, _hash(token), time.time())).fetchone()
         if not row:
             raise ChatError("Private room access expired or is invalid.", 403)
-        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"]}
+        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"],
+                "owner": row["owner_id"] == viewer_id(conn)}
 
     def session(conn, room_id):
         token = secrets.token_urlsafe(32)
@@ -259,11 +260,11 @@ def make_blueprint(data_dir=None):
             raise ChatError("Use a group password of 8 to 128 characters.")
         room_id, invite = uuid.uuid4().hex, secrets.token_urlsafe(24)
         with database() as conn:
-            identity(conn)
-            conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?)",
-                         (room_id, name, generate_password_hash(password), invite, _now()))
+            user = identity(conn)
+            conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?,?)",
+                         (room_id, name, generate_password_hash(password), invite, _now(), user["id"]))
             token = session(conn, room_id)
-        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite}, token=token), 201
+        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite, "owner": True}, token=token), 201
 
     @bp.post("/groups/join")
     def join_group():
@@ -273,12 +274,34 @@ def make_blueprint(data_dir=None):
         if not isinstance(invite, str) or len(invite) > 128 or not isinstance(password, str) or len(password) > 128:
             raise ChatError("Invalid invite or password.", 403)
         with database() as conn:
-            identity(conn)
+            user = identity(conn)
             room = conn.execute("SELECT * FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
             if not room or not check_password_hash(room["password_hash"], password):
                 raise ChatError("Invalid invite or password.", 403)
             token = session(conn, room["id"])
-        return jsonify(room={"id": room["id"], "name": room["name"], "private": True, "invite": room["invite"]}, token=token)
+        return jsonify(room={"id": room["id"], "name": room["name"], "private": True, "invite": room["invite"],
+                             "owner": room["owner_id"] == user["id"]}, token=token)
+
+    @bp.post("/rooms/<room_id>/password")
+    def rotate_password(room_id):
+        rate("rotate-password", 10)
+        password = _json().get("password")
+        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+            raise ChatError("Use a group password of 8 to 128 characters.")
+        if room_id == PUBLIC:
+            raise ChatError("The public room has no password.")
+        with database() as conn:
+            room_access(conn, room_id)
+            user = identity(conn)
+            room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            if room["owner_id"] != user["id"]:
+                raise ChatError("Only the group creator can change its password.", 403)
+            invite = secrets.token_urlsafe(24)
+            conn.execute("UPDATE rooms SET password_hash=?, invite=? WHERE id=?",
+                         (generate_password_hash(password), invite, room_id))
+            conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash<>?",
+                         (room_id, _hash(request.headers.get("X-Chat-Token", ""))))
+            return jsonify(room={"id": room_id, "name": room["name"], "private": True, "invite": invite, "owner": True})
 
     @bp.post("/rooms/<room_id>/leave")
     def leave_room(room_id):

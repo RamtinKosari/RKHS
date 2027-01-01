@@ -63,6 +63,21 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
+    def test_owner_can_rotate_password_and_revoke_other_sessions(self):
+        room, alice = self.group()
+        joined = self.client.post(self.base + "/groups/join", headers=self.bob,
+            json={"invite": room["invite"], "password": "secret-password"})
+        bob = {**self.bob, "X-Chat-Token": joined.json["token"]}
+        path = self.base + "/rooms/" + room["id"]
+        self.assertEqual(self.client.post(path + "/password", headers=bob, json={"password": "new-password"}).status_code, 403)
+        changed = self.client.post(path + "/password", headers=alice, json={"password": "new-password"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.json["room"]["invite"], room["invite"])
+        self.assertEqual(self.client.get(path, headers=bob).status_code, 403)
+        self.assertEqual(self.client.get(path, headers=alice).status_code, 200)
+        self.assertEqual(self.client.post(self.base + "/groups/join", headers=self.bob,
+            json={"invite": room["invite"], "password": "secret-password"}).status_code, 403)
+
     def test_attachment_access_and_safe_download(self):
         room, alice = self.group()
         r = self.send(room["id"], alice, files=(io.BytesIO(b"<script>alert(1)</script>"), "page.html"))
