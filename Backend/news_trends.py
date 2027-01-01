@@ -62,7 +62,7 @@ def trend_details(db, topic_id, start, end, offset=0):
     total = db.execute("SELECT count(*)" + joined, args).fetchone()[0]
     sources = [dict(r) for r in db.execute("SELECT a.source,count(*) AS count" + joined +
         " GROUP BY a.source ORDER BY count DESC,a.source LIMIT 10", args)]
-    rows = db.execute("SELECT a.id,a.title,a.url,a.source,a.published,a.date_inferred,a.category" + joined +
+    rows = db.execute("SELECT a.id,a.title,a.url,a.source,a.published,a.date_inferred,a.date_only,a.category" + joined +
                       " ORDER BY a.published DESC,a.id LIMIT 30 OFFSET ?", (*args, offset)).fetchall()
     return dict(topic=dict(topic), start=start, end=end, total=total, sources=sources,
                 items=[dict(r) for r in rows], offset=offset)

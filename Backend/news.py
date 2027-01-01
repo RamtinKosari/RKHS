@@ -306,6 +306,10 @@ def date_stamp(value):
     return None
 
 
+def date_is_day_only(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip())) and date_stamp(value) is not None
+
+
 def safe_xml(data):
     # Some publishers, including Minecraft, serve UTF-16 RSS.
     if b"\x00" in data:
@@ -388,7 +392,8 @@ def parse_feed(data, kind, base):
             ident = row.get("id") or row.get("modelId")
             if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", ident):
                 continue
-            created = date_stamp(row.get("createdAt")) or date_stamp(row.get("lastModified"))
+            raw_date = row.get("createdAt") or row.get("lastModified")
+            created = date_stamp(raw_date)
             task = row.get("pipeline_tag") or "Not specified"
             tags = row.get("tags") or []
             if not isinstance(tags, list):
@@ -416,7 +421,8 @@ def parse_feed(data, kind, base):
                 summary += " · Tags: " + ", ".join(relevant[:12])
             result.append(dict(title=ident, url="https://huggingface.co/" + ident,
                                summary=summary, published=created or time.time(), score=None, image_url="",
-                               venue="", authors=ident.split("/")[0], date_inferred=created is None))
+                               venue="", authors=ident.split("/")[0], date_inferred=created is None,
+                               date_only=date_is_day_only(raw_date)))
         return result
     if kind == "hf_papers":
         rows = json.loads(data)
@@ -428,6 +434,7 @@ def parse_feed(data, kind, base):
             ident = paper.get("id")
             if not isinstance(ident, str) or not re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-zA-Z.-]+/\d{7})", ident):
                 continue
+            raw_date = row.get("publishedAt") or paper.get("publishedAt")
             result.append(dict(title=plain(row.get("title") or paper.get("title")),
                                url="https://huggingface.co/papers/" + str(ident),
                                summary=plain(row.get("summary") or paper.get("summary")),
@@ -435,7 +442,7 @@ def parse_feed(data, kind, base):
                                score=max(0, int(paper.get("upvotes") or 0)),
                                image_url=image_link(row.get("thumbnail"), base), venue="arXiv",
                                authors=", ".join(str(a.get("name", "")) for a in paper.get("authors", []) if isinstance(a, dict) and a.get("name"))[:1000],
-                               date_inferred=date_stamp(row.get("publishedAt") or paper.get("publishedAt")) is None))
+                               date_inferred=date_stamp(raw_date) is None, date_only=date_is_day_only(raw_date)))
         return result
     root = safe_xml(data)
     result = []
@@ -456,14 +463,15 @@ def parse_feed(data, kind, base):
             continue
         if not fields.get("link") or not fields.get("title"):
             continue
+        raw_date = fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")
         result.append(dict(title=plain(fields["title"])[:500], url=url,
                            summary=plain(fields.get("description") or fields.get("summary") or fields.get("encoded") or fields.get("content"))[:30000],
-                           published=date_stamp(fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")) or time.time(),
+                           published=date_stamp(raw_date) or time.time(),
                            score=None, image_url=feed_image(entry, fields, base),
                            venue=(fields.get("journal_ref") or fields.get("publicationname") or
                                   ("arXiv" if "arxiv.org" in (urlsplit(base).hostname or "") else ""))[:200],
                            authors=(fields.get("creator") or fields.get("author") or "")[:1000],
-                           date_inferred=date_stamp(fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")) is None))
+                           date_inferred=date_stamp(raw_date) is None, date_only=date_is_day_only(raw_date)))
         if len(result) >= 500:
             break
     return result
@@ -560,7 +568,7 @@ class News:
                 "articles": {"category": "TEXT NOT NULL DEFAULT 'technology'", "image_url": "TEXT NOT NULL DEFAULT ''",
                              "venue": "TEXT NOT NULL DEFAULT ''", "authors": "TEXT NOT NULL DEFAULT ''",
                              "date_inferred": "INTEGER NOT NULL DEFAULT 0", "venue_edited": "INTEGER NOT NULL DEFAULT 0",
-                             "manual": "INTEGER NOT NULL DEFAULT 0"},
+                             "manual": "INTEGER NOT NULL DEFAULT 0", "date_only": "INTEGER NOT NULL DEFAULT 0"},
                 "topics": {"scope": "TEXT NOT NULL DEFAULT 'all'", "description": "TEXT NOT NULL DEFAULT ''",
                            "match_mode": "TEXT NOT NULL DEFAULT 'any'", "venues": "TEXT NOT NULL DEFAULT '[]'",
                            "sound": "TEXT NOT NULL DEFAULT 'chime'"},
@@ -721,9 +729,10 @@ class News:
                                         image_url=CASE WHEN image_url='' THEN ? ELSE image_url END,
                                         venue=CASE WHEN venue='' AND venue_edited=0 THEN ? ELSE venue END,
                                         authors=CASE WHEN authors='' THEN ? ELSE authors END,
-                                        date_inferred=?
+                                        date_inferred=?, date_only=CASE WHEN published=? THEN ? ELSE date_only END
                                         WHERE id=?""", (item["score"], item["image_url"], item["venue"] or feed["default_venue"],
-                                                          item["authors"], int(item["date_inferred"]), ident))
+                                                          item["authors"], int(item["date_inferred"]), item["published"],
+                                                          int(item.get("date_only", False)), ident))
                                     if not exists["venue"]:
                                         updated = db.execute("SELECT title,summary,category,venue FROM articles WHERE id=?", (ident,)).fetchone()
                                         db.execute("DELETE FROM article_topics WHERE article_id=?", (ident,))
@@ -731,11 +740,11 @@ class News:
                                                            updated["category"], updated["venue"])
                                     continue
                                 db.execute("""INSERT OR IGNORE INTO articles(id,feed_id,source,title,url,summary,published,score,added,
-                                              category,image_url,venue,authors,date_inferred)
-                                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                              category,image_url,venue,authors,date_inferred,date_only)
+                                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                            (ident, feed["id"], feed["name"], item["title"][:500], item["url"],
                                             item["summary"][:30000], item["published"], item["score"], now, feed["category"],
-                                            item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"])))
+                                            item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"]), int(item.get("date_only", False))))
                                 matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics, feed["category"], item["venue"] or feed["default_venue"])
                                 if feed["last_success"]:
                                     for topic in matched:
@@ -839,7 +848,7 @@ def topic_json(row):
 def article_json(db, row, detail=False, relations=None):
     d = dict(row)
     d["read"] = bool(d.pop("is_read"))
-    for k in ("saved", "favorite"):
+    for k in ("saved", "favorite", "date_only"):
         d[k] = bool(d[k])
     if relations is None:
         d["topic_ids"] = [r[0] for r in db.execute("SELECT topic_id FROM article_topics WHERE article_id=?", (d["id"],))]
@@ -997,7 +1006,7 @@ def make_blueprint(news):
             where = " WHERE " + " AND ".join(conditions) if conditions else ""
             total = db.execute("SELECT count(*) FROM articles a" + where, args).fetchone()[0]
             rows = db.execute("""SELECT a.id,a.feed_id,a.source,a.title,a.url,substr(a.summary,1,600) AS summary,a.published,a.score,
-                a.category,a.image_url,a.venue,a.authors,a.date_inferred,a.manual,a.saved,a.favorite,a.is_read,
+                a.category,a.image_url,a.venue,a.authors,a.date_inferred,a.date_only,a.manual,a.saved,a.favorite,a.is_read,
                 (a.body<>'') AS cached FROM articles a""" + where + " ORDER BY " + order + ",a.id LIMIT 40 OFFSET ?", [*args, offset]).fetchall()
             ids = [r["id"] for r in rows]
             relations = ({}, {})
