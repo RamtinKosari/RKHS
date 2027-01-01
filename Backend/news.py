@@ -32,6 +32,7 @@ if __package__:
     from .news_network import register_network
     from .news_trends import register_trends
     from .news_health import timed_fetch, record_health, register_health
+    from .news_model_updates import register_model_updates, refresh_due_models
     from .news_experiments import register_experiments
     from .news_collections import register_collections
 else:
@@ -41,6 +42,7 @@ else:
     from news_network import register_network
     from news_trends import register_trends
     from news_health import timed_fetch, record_health, register_health
+    from news_model_updates import register_model_updates, refresh_due_models
     from news_experiments import register_experiments
     from news_collections import register_collections
 
@@ -522,9 +524,10 @@ def image_mime(data):
 
 
 class News:
-    def __init__(self, path=None, on_match=None):
+    def __init__(self, path=None, on_match=None, on_notice=None):
         self.path = Path(path or os.environ.get("RKHS_NEWS_DB") or Path(__file__).resolve().parents[1] / ".local/news/news.sqlite3")
         self.on_match = on_match
+        self.on_notice = on_notice
         self.lock = threading.Lock()
         self.start_lock = threading.Lock()
         self.worker = None
@@ -817,6 +820,7 @@ class News:
                     try:
                         self.refresh(due_only=True)
                         refresh_due_watches(self, public_fetch)
+                        refresh_due_models(self, public_fetch)
                     except Exception:
                         log.exception("News worker failed")
                     self.wake.wait(60)
@@ -1381,6 +1385,7 @@ def make_blueprint(news):
 
     register_collections(bp, news, canonical_url, text_field)
     register_experiments(bp, news, canonical_url, text_field)
+    register_model_updates(bp, news, public_fetch)
     register_health(bp, news)
     register_trends(bp, news)
     register_network(bp, news, public_fetch)

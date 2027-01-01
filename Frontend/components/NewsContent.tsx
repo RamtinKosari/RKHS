@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { studioApi } from "@/lib/studio-api"
 import { cn } from "@/lib/utils"
 import { type Article, type ArticlePage, type NewsOverview, type NewsRange, newsDate, rangeStart } from "@/lib/news"
+import ModelUpdates from "./news/ModelUpdates"
 import SourceHealth from "./news/SourceHealth"
 import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
@@ -21,7 +22,7 @@ import ModelExplorer from "./news/ModelExplorer"
 import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections" | "health"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections" | "health" | "modelUpdates"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
@@ -33,6 +34,7 @@ const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "experiments", label: "Experiment Queue", icon: FlaskConical },
   { id: "trends", label: "Trends", icon: TrendingUp },
   { id: "network", label: "Paper Network", icon: Network },
+  { id: "modelUpdates", label: "Model Updates", icon: Sparkles },
   { id: "models", label: "Model Explorer", icon: Boxes },
   { id: "radar", label: "Research Radar", icon: Radar },
   { id: "stats", label: "Statistics", icon: Activity }, { id: "settings", label: "Settings", icon: Settings2 },
@@ -158,6 +160,7 @@ export default function NewsContent() {
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
+        {section === "modelUpdates" && <ModelUpdates />}
         {section === "health" && <SourceHealth />}
         {section === "researchCollections" && <ResearchCollections onOpen={setArticle} />}
         {section === "experiments" && <ExperimentQueue />}

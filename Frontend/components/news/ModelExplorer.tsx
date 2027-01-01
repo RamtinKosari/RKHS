@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Cpu, ExternalLink, FlaskConical, RefreshCw } from "lucide-react"
+import { Cpu, ExternalLink, FlaskConical, RefreshCw, BellPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ResearchCollectionPicker from "./ResearchCollectionPicker"
@@ -17,6 +17,7 @@ export default function ModelExplorer() {
   const [manual, setManual] = useState("")
   const [selected, setSelected] = useState<Model[]>([])
   const [busy, setBusy] = useState("")
+  const [followed, setFollowed] = useState<string[]>([])
   const [queued, setQueued] = useState<string[]>([])
   const [error, setError] = useState("")
   useEffect(() => {
@@ -39,6 +40,14 @@ export default function ModelExplorer() {
       if (manual === id) { setManual(""); setQuery("") }
     } catch (e) { setError(e instanceof Error ? e.message : "Metadata refresh failed") }
     finally { setBusy("") }
+  }
+  async function follow(id: string) {
+    const [owner, term] = id.split("/")
+    setError("")
+    try {
+      await studioApi("news/model-updates", "POST", { kind: "model", owner, term })
+      setFollowed(old => [...old, id])
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not follow model") }
   }
   async function queue(id: string) {
     setError("")
@@ -79,6 +88,7 @@ export default function ModelExplorer() {
       <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!!busy} onClick={() => void refresh(m.id)}><RefreshCw className="size-3" /> Refresh metadata</Button>
         <Button size="sm" variant={selected.some(x => x.id === m.id) ? "secondary" : "ghost"} disabled={selected.length >= 3 && !selected.some(x => x.id === m.id)} onClick={() => toggle(m)}>{selected.some(x => x.id === m.id) ? "Selected" : "Compare"}</Button>
         <Button size="sm" variant="outline" disabled={queued.includes(m.id)} onClick={() => void queue(m.id)}><FlaskConical className="size-3" />{queued.includes(m.id) ? "Queued" : "Queue experiment"}</Button>
+        <Button size="sm" variant="outline" disabled={followed.includes(m.id)} onClick={() => void follow(m.id)}><BellPlus className="size-3" />{followed.includes(m.id) ? "Following" : "Follow updates"}</Button>
         <ResearchCollectionPicker kind="model" reference={m.id} /></div>
     </div>)}</div>
     <p className="text-xs text-muted-foreground">Format sizes sum repository files of that format, including possible alternative quantizations. They are not RAM or VRAM measurements. Unknown fields require checking the model card.</p>

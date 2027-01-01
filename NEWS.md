@@ -135,3 +135,7 @@ News displays publication and activity timestamps with the date, time including 
 ## Source Health
 
 Open **Source Health** to inspect paused, unverified, healthy, stale and failing feeds. The view shows last success, seven-day check and failure counts, mean request time and recent article counts. Refresh a source from its card. Check history starts with this release and is retained for 30 days. A feed is stale after three refresh intervals, with a minimum of one hour.
+
+## Model Updates
+
+Open **Model Updates** to follow a public Hugging Face repository or a publisher’s family search. You can also follow a model from Model Explorer. The first successful check establishes a baseline. Subsequent checks record revision and metadata changes or newly discovered family members. Active watches check daily and retry failures after an hour. Pause, refresh, remove, or choose a notification sound per watch. Family searches cover the 30 newest matching public cards. Revision changes may include documentation changes. No model weights are downloaded.
