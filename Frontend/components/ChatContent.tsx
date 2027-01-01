@@ -5,10 +5,11 @@ import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { createCrypto, decryptFile, decryptMessage, encryptFile, encryptText, newFileId, unlockCrypto, derivePassword, type FileSecret, type Keyring } from "@/lib/chat-crypto"
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
 
 type Saved = { identity?: string; name?: string; rooms?: SavedRoom[] }
-type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | null
+type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | "unlock" | null
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`
 
 function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
@@ -25,7 +26,7 @@ function Modal({ title, children, close, wide = false }: { title: string; childr
   </div>
 }
 
-function Attachment({ item, room, token }: { item: ChatAttachment; room: string; token?: string }) {
+function Attachment({ item, room, token, ring }: { item: ChatAttachment; room: string; token?: string; ring?: Keyring }) {
   const ref = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useState("")
   const [open, setOpen] = useState(false)
@@ -46,15 +47,16 @@ function Attachment({ item, room, token }: { item: ChatAttachment; room: string;
     if (!media || !open || !ref.current) return
     const controller = new AbortController()
     let objectUrl = ""
-    chatFile(room, item.id, token, true, controller.signal).then((blob) => {
+    chatFile(room, item.id, token, true, controller.signal).then((blob) => item.secret && ring ? decryptFile(room, ring, item, blob) : blob).then((blob) => {
       if (!controller.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
     }).catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Preview unavailable.") })
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl("") }
-  }, [room, item.id, token, media, open])
+  }, [room, item.id, item.secret?.keyId, item.secret?.fileId, item.mime, token, media, open, ring])
   async function download() {
     setDownloading(true); setError("")
     try {
-      const blob = await chatFile(room, item.id, token)
+      const raw = await chatFile(room, item.id, token)
+      const blob = item.secret && ring ? await decryptFile(room, ring, item, raw) : raw
       const href = URL.createObjectURL(blob), a = document.createElement("a")
       a.href = href; a.download = item.name; a.click(); window.setTimeout(() => URL.revokeObjectURL(href), 1000)
     } catch (e) { setError(e instanceof Error ? e.message : "Download failed.") } finally { setDownloading(false) }
@@ -115,8 +117,8 @@ function Avatar({ name, src }: { name: string; src?: string | null }) {
   </div>
 }
 
-function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onReact }: {
-  message: ChatMessage; room: string; token?: string; onReply: (m: ChatMessage) => void
+function MessageCard({ message: m, room, token, ring, onReply, onEdit, onDelete, onReact }: {
+  message: ChatMessage; room: string; token?: string; ring?: Keyring; onReply: (m: ChatMessage) => void
   onEdit: (m: ChatMessage) => void; onDelete: (m: ChatMessage) => void; onReact: (m: ChatMessage, emoji: string) => void
 }) {
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
@@ -133,7 +135,7 @@ function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onRea
           <span className="font-medium">{m.reply.author}</span> · {m.reply.body || "Attachment"}</div>}
         {m.deleted ? <p className="text-sm">Message deleted</p> : <>
           {m.body && <MessageText text={m.body} />}
-          {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} />)}
+          {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} ring={ring} />)}
         </>}
       </div>
       {!m.deleted && <div className="relative flex flex-wrap items-center gap-1">
@@ -162,6 +164,7 @@ export default function ChatContent() {
   const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const [savedRooms, setSavedRooms] = useState<SavedRoom[]>([])
   const [rooms, setRooms] = useState<ChatRoom[]>([PUBLIC_ROOM])
+  const [rings, setRings] = useState<Record<string, Keyring>>({})
   const [active, setActive] = useState(PUBLIC_ROOM.id)
   const activeRef = useRef(PUBLIC_ROOM.id)
   const [ready, setReady] = useState(false)
@@ -193,6 +196,7 @@ export default function ChatContent() {
   const messagesRef = useRef<ChatMessage[]>([])
   useEffect(() => { messagesRef.current = messages }, [messages])
   const room = rooms.find((r) => r.id === active) || PUBLIC_ROOM
+  const ring = rings[active]
   const token = savedRooms.find((r) => r.id === active)?.token
 
   useEffect(() => {
@@ -238,7 +242,7 @@ export default function ChatContent() {
   }, [name])
 
   useEffect(() => {
-    if (!ready) return
+    if (!ready || (room.crypto && !ring)) return
     let cancelled = false, inFlight = false, first = true
     const controller = new AbortController()
     async function poll() {
@@ -250,6 +254,7 @@ export default function ChatContent() {
           roomPath(active) + "/messages" + (known.length ? "?known=" + known.join(",") : ""), {
           identity, token, signal: controller.signal,
         })
+        if (ring) data.messages = await Promise.all(data.messages.map((m) => decryptMessage(active, ring, m)))
         if (cancelled) return
         setConnectionError("")
         if (first) { setMessages(data.messages); setMore(data.more); first = false }
@@ -285,9 +290,13 @@ export default function ChatContent() {
     const visible = () => { if (!document.hidden) void poll() }
     document.addEventListener("visibilitychange", visible)
     return () => { cancelled = true; controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible) }
-  }, [active, token, identity, ready])
+  }, [active, token, identity, ready, ring, room.crypto])
 
   useEffect(() => {
+    if (room.crypto) {
+      void Promise.resolve().then(() => setResults(query.trim() ? messages.filter((m) => m.body.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) : null))
+      return
+    }
     if (!ready || !searchOpen || !query.trim()) { void Promise.resolve().then(() => setResults(null)); return }
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
@@ -296,7 +305,7 @@ export default function ChatContent() {
         .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Search failed.") })
     }, 350)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [active, token, identity, query, searchOpen, ready])
+  }, [active, token, identity, query, searchOpen, ready, room.crypto, messages])
 
   useLayoutEffect(() => {
     if (stick.current && scroll.current && !searchOpen) scroll.current.scrollTop = scroll.current.scrollHeight
@@ -305,6 +314,8 @@ export default function ChatContent() {
   function switchRoom(id: string) {
     if (id === active) return
     stick.current = true; lastId.current = 0; activeRef.current = id
+    const next = rooms.find((r) => r.id === id)
+    if (next?.crypto && !rings[id]) setDialog("unlock")
     setConnectionError(""); setActive(id); setMessages([]); setMore(false); setLoading(true); setUnread(false)
     setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
   }
@@ -324,19 +335,40 @@ export default function ChatContent() {
           const profile = await chatRequest<{ avatar: string }>("/identity/avatar", { method: "POST", identity: auth, form, direct: true })
           setAvatar(profile.avatar)
         }
+      } else if (dialog === "unlock") {
+        if (!room.crypto) throw new Error("This room has no encryption configuration.")
+        const unlocked = await unlockCrypto(password, room.crypto)
+        setRings((p) => ({ ...p, [active]: unlocked })); setPassword(""); setDialog(null); return
       } else if (dialog === "password") {
+        const next = room.crypto && ring ? await createCrypto(password, ring) : null
         const result = await chatRequest<{ room: ChatRoom }>(roomPath(active) + "/password", {
-          method: "POST", identity: auth, token, json: { password },
+          method: "POST", identity: auth, token, json: next ? { password: next.proof, crypto: next.crypto } : { password },
         })
+        if (next) setRings((p) => ({ ...p, [active]: next.ring }))
         setRooms((p) => p.map((r) => r.id === result.room.id ? result.room : r))
         setPassword(""); setDialog("info"); return
       } else if (dialog === "create" || dialog === "join") {
+        let nextRing: Keyring | undefined
+        let payload: Record<string, unknown>
+        if (dialog === "create") {
+          const created = await createCrypto(password)
+          nextRing = created.ring; payload = { name: fieldName.trim(), password: created.proof, crypto: created.crypto }
+        } else {
+          const challenge = await chatRequest<{ encrypted: boolean; salt: string | null }>("/groups/challenge", {
+            method: "POST", identity: auth, json: { invite: invite.trim() },
+          })
+          const proof = challenge.encrypted && challenge.salt ? (await derivePassword(password, challenge.salt)).proof : password
+          payload = { invite: invite.trim(), password: proof }
+        }
         const result = await chatRequest<{ room: ChatRoom; token: string }>(dialog === "create" ? "/groups" : "/groups/join", {
-          method: "POST", identity: auth, json: dialog === "create" ? { name: fieldName.trim(), password } : { invite: invite.trim(), password },
+          method: "POST", identity: auth, json: payload,
         })
+        if (result.room.crypto && !nextRing) nextRing = await unlockCrypto(password, result.room.crypto)
+        if (nextRing) setRings((p) => ({ ...p, [result.room.id]: nextRing! }))
         setRooms((p) => [...p.filter((r) => r.id !== result.room.id), result.room])
         setSavedRooms((p) => [...p.filter((r) => r.id !== result.room.id), { id: result.room.id, token: result.token }])
         switchRoom(result.room.id)
+        setDialog(null)
         if (dialog === "create") { setDialog("info"); return }
       }
       setDialog(null)
@@ -355,6 +387,7 @@ export default function ChatContent() {
     try {
       await chatRequest(roomPath(active) + "/leave", { method: "POST", token })
       setRooms((p) => p.filter((r) => r.id !== active)); setSavedRooms((p) => p.filter((r) => r.id !== active))
+      setRings((p) => { const next = { ...p }; delete next[active]; return next })
       setDialog(null); switchRoom(PUBLIC_ROOM.id)
     } catch (e) { setError(e instanceof Error ? e.message : "Could not leave the group.") } finally { setBusy(false) }
   }
@@ -377,13 +410,26 @@ export default function ChatContent() {
     try {
       const auth = await ensureIdentity()
       let result: { message: ChatMessage }
-      if (editing) result = await chatRequest(roomPath(active) + `/messages/${editing.id}`, { method: "PATCH", identity: auth, token, json: { body } })
-      else {
-        const form = new FormData(); form.set("body", body)
-        files.forEach((f) => form.append("files", f))
+      if (room.crypto && !ring) throw new Error("Unlock this room first.")
+      if (editing) {
+        const wireBody = ring ? await encryptText(active, ring, body, editing.attachments.map((a) => a.secret!).filter(Boolean)) : body
+        result = await chatRequest(roomPath(active) + `/messages/${editing.id}`, { method: "PATCH", identity: auth, token, json: { body: wireBody } })
+      } else {
+        const form = new FormData()
+        if (ring) {
+          const secrets: FileSecret[] = files.map((f) => ({
+            name: f.name, mime: /^(image\/(png|jpeg|webp|gif)|video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|wav|ogg|webm))$/.test(f.type) ? f.type : "application/octet-stream",
+            keyId: ring.active, fileId: newFileId(),
+          }))
+          form.set("body", await encryptText(active, ring, body, secrets))
+          for (let i = 0; i < files.length; i++) form.append("files", await encryptFile(active, ring, files[i], secrets[i].fileId))
+        } else {
+          form.set("body", body); files.forEach((f) => form.append("files", f))
+        }
         if (reply) form.set("replyTo", String(reply.id))
         result = await chatRequest(roomPath(active) + "/messages", { method: "POST", identity: auth, token, form, direct: true })
       }
+      if (ring) result.message = await decryptMessage(active, ring, result.message)
       if (sendingRoom === activeRef.current) {
         stick.current = true; setUnread(false); updateMessage(result.message)
         setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false)
@@ -395,7 +441,8 @@ export default function ChatContent() {
     try {
       const auth = await ensureIdentity()
       const result = await chatRequest<{ message: ChatMessage }>(roomPath(active) + `/messages/${m.id}/reaction`, { method: "POST", identity: auth, token, json: { emoji } })
-      if (activeRef.current === targetRoom) updateMessage(result.message)
+      const message = ring ? await decryptMessage(active, ring, result.message) : result.message
+      if (activeRef.current === targetRoom) updateMessage(message)
     } catch (e) { setError(e instanceof Error ? e.message : "Could not add reaction.") }
   }
   async function remove(m: ChatMessage) {
@@ -426,6 +473,7 @@ export default function ChatContent() {
     try {
       const data = await chatRequest<{ messages: ChatMessage[]; more: boolean }>(roomPath(active) + `/messages?before=${messages[0].id}`, { identity, token })
       if (activeRef.current !== targetRoom) return
+      if (ring) data.messages = await Promise.all(data.messages.map((m) => decryptMessage(active, ring, m)))
       stick.current = false; setMessages((p) => [...data.messages.filter((m) => !p.some((x) => x.id === m.id)), ...p]); setMore(data.more)
       window.requestAnimationFrame(() => { if (el) el.scrollTop = oldTop + el.scrollHeight - oldHeight })
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load older messages.") } finally { setBusy(false) }
@@ -464,7 +512,7 @@ export default function ChatContent() {
         <header className="flex flex-wrap items-center gap-2 border-b p-3">
           {room.private ? <LockKeyhole className="size-4 text-muted-foreground" /> : <MessageCircle className="size-4 text-muted-foreground" />}
           <div className="min-w-0 flex-1"><h2 className="truncate font-semibold">{room.name}</h2>
-            <p className="text-xs text-muted-foreground">{room.private ? "Private group" : "Anyone with server access can read and post"}</p></div>
+            <p className="text-xs text-muted-foreground">{room.crypto ? "End-to-end encrypted" : room.private ? "Legacy private group · server-readable" : "Anyone with server access can read and post"}</p></div>
           <Button variant="ghost" size="icon-sm" aria-label="Search messages" onClick={() => { setSearchOpen(!searchOpen); setQuery(""); setResults(null) }}><Search /></Button>
           {(!room.private || room.owner) && <Button variant="ghost" size="icon-sm" aria-label="Clear chat history" onClick={() => openDialog("clear")}><Trash2 /></Button>}
           {room.private && <Button variant="outline" size="sm" onClick={() => openDialog("info")}><LockKeyhole /> Group info</Button>}
@@ -475,11 +523,14 @@ export default function ChatContent() {
           if (el) { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70; if (stick.current) setUnread(false) }
         }}>
           {!searchOpen && more && <div className="text-center"><Button variant="outline" size="sm" disabled={busy} onClick={() => void older()}>Load older messages</Button></div>}
-          {loading && <p className="text-center text-sm text-muted-foreground">Loading messages…</p>}
+          {room.crypto && !ring && <div className="space-y-2 text-center"><LockKeyhole className="mx-auto size-6" />
+            <p className="text-sm">Unlock this encrypted room to read messages.</p>
+            <Button onClick={() => openDialog("unlock")}>Unlock room</Button></div>}
+          {loading && (!room.crypto || ring) && <p className="text-center text-sm text-muted-foreground">Loading messages…</p>}
           {!loading && searchOpen && query.trim() && results?.length === 0 && <p className="text-center text-sm text-muted-foreground">No matching messages.</p>}
-          {!loading && !(searchOpen && query.trim()) && !messages.length && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+          {!loading && (!room.crypto || ring) && !(searchOpen && query.trim()) && !messages.length && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
             <MessageCircle className="size-8" /><p className="text-sm">No messages yet. Start the conversation.</p></div>}
-          {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token}
+          {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token} ring={ring}
             onReply={(item) => { setReply(item); setEditing(null); composer.current?.focus() }}
             onEdit={(item) => { setEditing(item); setReply(null); setBody(item.body); setFiles([]); composer.current?.focus() }}
             onDelete={(item) => void remove(item)} onReact={(item, emoji) => void react(item, emoji)} />)}
@@ -503,12 +554,12 @@ export default function ChatContent() {
             <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
             <Button type="button" variant="outline" size="sm" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Upload /> Attach</Button>
             <span className="hidden text-xs text-muted-foreground sm:inline">Shift + Enter for a new line</span>
-            <Button type="submit" className="ml-auto" disabled={!ready || busy || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
+            <Button type="submit" className="ml-auto" disabled={!ready || busy || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
           </div>
         </form>
       </section>
     </div>
-    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : "Private group info"} close={closeDialog}>
+    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : dialog === "unlock" ? "Unlock encrypted room" : "Private group info"} close={closeDialog}>
       {dialog === "clear" ? <form className="space-y-3" onSubmit={(e) => void clearHistory(e)}>
         <p className="text-sm text-destructive">Permanently remove every message and attachment in this room for everyone.</p>
         {!room.private && <label className="block space-y-1 text-sm"><span>Server chat admin token</span>
@@ -541,9 +592,10 @@ export default function ChatContent() {
         {dialog !== "name" && <label className="block space-y-1 text-sm"><span>Group password</span>
           <Input required type="password" autoComplete={dialog === "create" ? "new-password" : "current-password"} minLength={8} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
         {dialog === "password" && <p className="text-sm text-muted-foreground">Changing the password creates a new invite and revokes other sessions. Share the new invite and password with members you want to keep.</p>}
-        {dialog === "create" && <p className="text-xs text-muted-foreground">Private groups are hidden from the public room list. Use at least 8 characters for the password.</p>}
+        {dialog === "create" && <p className="text-xs text-muted-foreground">New groups encrypt messages and files in your browser. Use a strong password and HTTPS.</p>}
+        {dialog === "unlock" && <p className="text-xs text-muted-foreground">Your password unlocks the room key locally. It is not sent to the server.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={busy}>{dialog === "create" ? "Create group" : dialog === "join" ? "Join group" : dialog === "password" ? "Change password" : "Save name"}</Button>
+        <Button type="submit" disabled={busy}>{dialog === "create" ? "Create group" : dialog === "join" ? "Join group" : dialog === "password" ? "Change password" : dialog === "unlock" ? "Unlock" : "Save name"}</Button>
       </form>}
       {dialog === "info" && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </Modal>}

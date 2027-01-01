@@ -1,4 +1,5 @@
 import io
+import base64
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,12 +65,31 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
+    def test_encrypted_room_rejects_plaintext(self):
+        config = {"version": 1, "salt": base64.b64encode(b"s" * 16).decode(),
+                  "envelope": base64.b64encode(b"e" * 48).decode()}
+        r = self.client.post(self.base + "/groups", headers=self.alice,
+            json={"name": "Encrypted", "password": "derived-proof", "crypto": config})
+        self.assertEqual(r.status_code, 201)
+        room = r.json["room"]
+        headers = {**self.alice, "X-Chat-Token": r.json["token"]}
+        challenge = self.client.post(self.base + "/groups/challenge", json={"invite": room["invite"]})
+        self.assertEqual(challenge.json, {"encrypted": True, "salt": config["salt"]})
+        self.assertEqual(self.send(room["id"], headers, "plaintext").status_code, 400)
+        wire = "enc1:" + "a" * 32 + ":" + base64.b64encode(b"x" * 40).decode()
+        self.assertEqual(self.send(room["id"], headers, wire).status_code, 201)
+        self.assertEqual(self.client.get(self.base + "/rooms/" + room["id"] + "/messages?q=secret", headers=headers).status_code, 400)
+        self.assertEqual(self.client.patch(self.base + "/rooms/" + room["id"] + "/messages/1",
+            headers=headers, json={"body": "plaintext"}).status_code, 400)
+
     def test_profile_avatar(self):
         image = b"\x89PNG\r\n\x1a\n" + b"test"
         r = self.client.post(self.base + "/identity/avatar", headers=self.alice, data={"file": (io.BytesIO(image), "avatar.png")})
         self.assertEqual(r.status_code, 200)
         avatar = r.json["avatar"]
-        self.assertEqual(self.client.get(avatar).data, image)
+        response = self.client.get(avatar)
+        self.assertEqual(response.data, image)
+        response.close()
         self.send("public", self.alice, "hello")
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"][0]["avatar"], avatar)
         self.assertEqual(self.client.post(self.base + "/identity/avatar", headers=self.alice,

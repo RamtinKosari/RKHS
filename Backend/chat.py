@@ -1,5 +1,7 @@
 """Persistent local chat rooms. Private room access requires a scoped bearer token."""
 import hashlib
+import base64
+import json
 import hmac
 import os
 import re
@@ -35,6 +37,23 @@ def _json():
     if not isinstance(data, dict):
         raise ChatError("Expected a JSON object.")
     return data
+
+
+def _crypto_config(value):
+    if not isinstance(value, dict) or value.get("version") != 1:
+        raise ChatError("Invalid encryption configuration.")
+    try:
+        salt = base64.b64decode(value["salt"], validate=True)
+        envelope = base64.b64decode(value["envelope"], validate=True)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ChatError("Invalid encryption configuration.") from exc
+    if len(salt) != 16 or not 28 <= len(envelope) <= 32768:
+        raise ChatError("Invalid encryption configuration.")
+    return json.dumps({"version": 1, "salt": value["salt"], "envelope": value["envelope"]}, separators=(",", ":"))
+
+
+def _encrypted_body(body):
+    return isinstance(body, str) and len(body) <= 100000 and re.fullmatch(r"enc1:[a-f0-9]{32}:[A-Za-z0-9+/]+={0,2}", body) is not None
 
 
 def _now():
@@ -88,7 +107,7 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 CREATE TABLE IF NOT EXISTS rooms (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
- invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id)
+ invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id), crypto_json TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL
@@ -135,6 +154,8 @@ def make_blueprint(data_dir=None):
                         for column in ("avatar_file", "avatar_mime", "avatar_version"):
                             if column not in columns:
                                 conn.execute(f"ALTER TABLE identities ADD COLUMN {column} TEXT")
+                        if "crypto_json" not in {r[1] for r in conn.execute("PRAGMA table_info(rooms)")}:
+                            conn.execute("ALTER TABLE rooms ADD COLUMN crypto_json TEXT")
                         (root / "avatars").mkdir(exist_ok=True, mode=0o700)
                         # Remove legacy tombstones and their reply previews.
                         conn.execute("UPDATE messages SET reply_to=NULL WHERE reply_to IN (SELECT id FROM messages WHERE deleted=1)")
@@ -208,7 +229,8 @@ def make_blueprint(data_dir=None):
         if not row:
             raise ChatError("Private room access expired or is invalid.", 403)
         return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"],
-                "owner": row["owner_id"] == viewer_id(conn)}
+                "owner": row["owner_id"] == viewer_id(conn),
+                "crypto": json.loads(row["crypto_json"]) if row["crypto_json"] else None}
 
     def session(conn, room_id):
         token = secrets.token_urlsafe(32)
@@ -341,13 +363,28 @@ def make_blueprint(data_dir=None):
             raise ChatError("Group names must contain 1 to 64 characters.")
         if not isinstance(password, str) or not 8 <= len(password) <= 128:
             raise ChatError("Use a group password of 8 to 128 characters.")
+        crypto = _crypto_config(data["crypto"]) if data.get("crypto") else None
         room_id, invite = uuid.uuid4().hex, secrets.token_urlsafe(24)
         with database() as conn:
             user = identity(conn)
-            conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?,?)",
-                         (room_id, name, generate_password_hash(password), invite, _now(), user["id"]))
+            conn.execute("INSERT INTO rooms(id,name,password_hash,invite,created_at,owner_id,crypto_json) VALUES (?,?,?,?,?,?,?)",
+                         (room_id, name, generate_password_hash(password), invite, _now(), user["id"], crypto))
             token = session(conn, room_id)
-        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite, "owner": True}, token=token), 201
+        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite, "owner": True,
+                             "crypto": json.loads(crypto) if crypto else None}, token=token), 201
+
+    @bp.post("/groups/challenge")
+    def group_challenge():
+        rate("group-challenge", 60)
+        invite = _json().get("invite")
+        if not isinstance(invite, str) or len(invite) > 128:
+            raise ChatError("Invalid invite.", 403)
+        with database() as conn:
+            row = conn.execute("SELECT crypto_json FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
+            if not row:
+                raise ChatError("Invalid invite or password.", 403)
+            config = json.loads(row["crypto_json"]) if row["crypto_json"] else None
+            return jsonify(encrypted=bool(config), salt=config["salt"] if config else None)
 
     @bp.post("/groups/join")
     def join_group():
@@ -363,12 +400,14 @@ def make_blueprint(data_dir=None):
                 raise ChatError("Invalid invite or password.", 403)
             token = session(conn, room["id"])
         return jsonify(room={"id": room["id"], "name": room["name"], "private": True, "invite": room["invite"],
-                             "owner": room["owner_id"] == user["id"]}, token=token)
+                             "owner": room["owner_id"] == user["id"],
+                             "crypto": json.loads(room["crypto_json"]) if room["crypto_json"] else None}, token=token)
 
     @bp.post("/rooms/<room_id>/password")
     def rotate_password(room_id):
         rate("rotate-password", 10)
-        password = _json().get("password")
+        data = _json()
+        password = data.get("password")
         if not isinstance(password, str) or not 8 <= len(password) <= 128:
             raise ChatError("Use a group password of 8 to 128 characters.")
         if room_id == PUBLIC:
@@ -379,12 +418,16 @@ def make_blueprint(data_dir=None):
             room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
             if room["owner_id"] != user["id"]:
                 raise ChatError("Only the group creator can change its password.", 403)
+            crypto = _crypto_config(data.get("crypto")) if room["crypto_json"] else None
+            if not room["crypto_json"] and data.get("crypto"):
+                raise ChatError("Create a new encrypted group to protect future messages.")
             invite = secrets.token_urlsafe(24)
-            conn.execute("UPDATE rooms SET password_hash=?, invite=? WHERE id=?",
-                         (generate_password_hash(password), invite, room_id))
+            conn.execute("UPDATE rooms SET password_hash=?, invite=?, crypto_json=? WHERE id=?",
+                         (generate_password_hash(password), invite, crypto, room_id))
             conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash<>?",
                          (room_id, _hash(request.headers.get("X-Chat-Token", ""))))
-            return jsonify(room={"id": room_id, "name": room["name"], "private": True, "invite": invite, "owner": True})
+            return jsonify(room={"id": room_id, "name": room["name"], "private": True, "invite": invite, "owner": True,
+                                 "crypto": json.loads(crypto) if crypto else None})
 
     @bp.post("/rooms/<room_id>/leave")
     def leave_room(room_id):
@@ -414,6 +457,8 @@ def make_blueprint(data_dir=None):
                 where.append("id>?"); args.append(after)
             if before is not None:
                 where.append("id<?"); args.append(before)
+            if query and room_id != PUBLIC and conn.execute("SELECT crypto_json FROM rooms WHERE id=?", (room_id,)).fetchone()[0]:
+                raise ChatError("Search encrypted messages on the client.")
             if query:
                 where.append("deleted=0 AND instr(lower(body), lower(?))>0"); args.append(query)
             order = "ASC" if after is not None else "DESC"
@@ -442,15 +487,19 @@ def make_blueprint(data_dir=None):
         if request.content_length and request.content_length > MAX_FILE + 1024 * 1024:
             raise ChatError("Attachments must total 50 MB or less.", 413)
         body = request.form.get("body", "").strip()
-        if len(body) > MAX_BODY:
-            raise ChatError("Messages are limited to 8000 characters.")
+        if len(body) > 100000:
+            raise ChatError("Message is too long.")
         files = [f for f in request.files.getlist("files") if f.filename]
         if len(files) > MAX_FILES or (not body and not files):
             raise ChatError("Write a message or attach up to five files.")
         saved, total = [], 0
         try:
             with database() as conn:
-                room_access(conn, room_id)
+                room = room_access(conn, room_id)
+                if room.get("crypto") and not _encrypted_body(body):
+                    raise ChatError("Encrypted rooms require an encrypted message.")
+                if not room.get("crypto") and len(body) > MAX_BODY:
+                    raise ChatError("Messages are limited to 8000 characters.")
                 user = identity(conn)
                 reply = request.form.get("replyTo") or None
                 if reply:
@@ -476,7 +525,9 @@ def make_blueprint(data_dir=None):
                             if total > MAX_FILE:
                                 raise ChatError("Attachments must total 50 MB or less.", 413)
                             out.write(chunk)
-                    mime = _media_type(head, name)
+                    mime = "application/octet-stream" if room.get("crypto") else _media_type(head, name)
+                    if room.get("crypto") and name != "encrypted.bin":
+                        raise ChatError("Encrypted rooms require encrypted attachments.")
                     conn.execute("INSERT INTO attachments VALUES (?,?,?,?,?,?)", (file_id, mid, name, mime, size, storage))
                 row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
                 result = serialize(conn, row, user["id"])
@@ -489,11 +540,15 @@ def make_blueprint(data_dir=None):
     @bp.patch("/rooms/<room_id>/messages/<int:mid>")
     def edit_message(room_id, mid):
         body = _json().get("body", "")
-        if not isinstance(body, str) or len(body.strip()) > MAX_BODY:
+        if not isinstance(body, str) or len(body.strip()) > 100000:
             raise ChatError("Message text must be at most 8000 characters.")
         body = body.strip()
         with database() as conn:
-            room_access(conn, room_id)
+            room = room_access(conn, room_id)
+            if room.get("crypto") and not _encrypted_body(body):
+                raise ChatError("Encrypted rooms require an encrypted message.")
+            if not room.get("crypto") and len(body) > MAX_BODY:
+                raise ChatError("Messages are limited to 8000 characters.")
             user = identity(conn)
             row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=? AND deleted=0", (mid, room_id)).fetchone()
             if not row or row["author_id"] != user["id"]:
