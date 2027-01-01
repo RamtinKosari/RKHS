@@ -10,19 +10,21 @@ import { studioApi } from "@/lib/studio-api"
 import { type Feed, type NewsOverview, type Topic, newsDate } from "@/lib/news"
 
 type Edit = { kind: "feed"; value: Feed } | { kind: "topic"; value: Topic } | { kind: "collection"; id?: number; name: string }
-const blankFeed = (): Feed => ({ id: 0, name: "", url: "", kind: "rss", enabled: true, interval: 60, last_fetch: null, last_success: null, error: null })
-const blankTopic = (): Topic => ({ id: 0, name: "", color: "#6366f1", keywords: [], exclude: [], enabled: true, alert: false })
+const blankFeed = (): Feed => ({ id: 0, name: "", url: "", kind: "rss", category: "technology", default_venue: "", enabled: true, interval: 60, last_fetch: null, last_success: null, error: null })
+const blankTopic = (): Topic => ({ id: 0, name: "", color: "#6366f1", keywords: [], exclude: [], scope: "all", description: "", venues: [], match_mode: "any", enabled: true, alert: false })
 export default function NewsManage({ section, data, onChange, onCollection, onError }: {
   section: "feeds" | "topics" | "collections" | "settings"; data: NewsOverview; onChange: () => void; onCollection: (id: number) => void; onError: (e: string) => void
 }) {
   const [edit, setEdit] = useState<Edit | null>(null)
   const [keywords, setKeywords] = useState("")
   const [exclude, setExclude] = useState("")
+  const [venues, setVenues] = useState("")
   const [retention, setRetention] = useState(String(data.retention_days))
+  const [showImages, setShowImages] = useState(data.show_images)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const fileRef = useRef<HTMLInputElement>(null)
-  function topicEdit(t: Topic) { setKeywords(t.keywords.join(", ")); setExclude(t.exclude.join(", ")); setError(""); setEdit({ kind: "topic", value: { ...t } }) }
+  function topicEdit(t: Topic) { setKeywords(t.keywords.join(", ")); setExclude(t.exclude.join(", ")); setVenues(t.venues.join(", ")); setError(""); setEdit({ kind: "topic", value: { ...t } }) }
   function feedEdit(f: Feed) { setError(""); setEdit({ kind: "feed", value: { ...f } }) }
   function collectionEdit(id?: number, name = "") { setError(""); setEdit({ kind: "collection", id, name }) }
   async function run(fn: () => Promise<unknown>, close = false) {
@@ -39,7 +41,7 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
     } else if (edit.kind === "topic") {
       const t = edit.value
       const split = (s: string) => s.split(",").map(x => x.trim()).filter(Boolean)
-      void run(() => studioApi("news/topics" + (t.id ? "/" + t.id : ""), t.id ? "PUT" : "POST", { ...t, keywords: split(keywords), exclude: split(exclude) }), true)
+      void run(() => studioApi("news/topics" + (t.id ? "/" + t.id : ""), t.id ? "PUT" : "POST", { ...t, keywords: split(keywords), exclude: split(exclude), venues: split(venues) }), true)
     } else {
       void run(() => studioApi("news/collections" + (edit.id ? "/" + edit.id : ""), edit.id ? "PUT" : "POST", { name: edit.name }), true)
     }
@@ -72,18 +74,20 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
       {data.feeds.map(f => <div key={f.id} className="flex items-start gap-3 rounded-xl border bg-card p-4">
         <div className="min-w-0 flex-1"><div className="font-medium">{f.name} {!f.enabled && <span className="text-xs text-muted-foreground">· Paused</span>}</div>
           <p className="break-all text-xs text-muted-foreground">{f.url}</p>
-          <p className="mt-1 text-xs text-muted-foreground">Last success {newsDate(f.last_success)} · Every {f.interval} min</p>
+          <p className="mt-1 text-xs text-muted-foreground">{f.category === "paper" ? "Papers" : "Technology"} · Last success {newsDate(f.last_success)} · Every {f.interval} min</p>
           {f.error && <p className="mt-1 text-xs text-destructive">{f.error}</p>}</div>
         <Button size="icon-sm" variant="outline" aria-label={"Refresh " + f.name} disabled={busy} onClick={() => void run(() => studioApi("news/feeds/" + f.id + "/refresh", "POST"))}><RefreshCw /></Button>
         {actionButtons("feeds", f.id, f.name, () => feedEdit(f))}
       </div>)}
     </>}
     {section === "topics" && <>
-      <p className="text-sm text-muted-foreground">Match any keyword in the title or summary. Excluded terms override matches. Alerts appear in the Automation inbox for new matches.</p>
+      <p className="text-sm text-muted-foreground">Track keywords or describe your interests. Matching uses local words in titles and summaries. Exclusions override matches. Alerts appear in the Automation inbox for new matches.</p>
       {data.topics.map(t => <div key={t.id} className="flex items-start gap-3 rounded-xl border bg-card p-4">
         <span className="mt-1 size-3 shrink-0 rounded-full" style={{ backgroundColor: t.color }} />
         <div className="min-w-0 flex-1"><div className="font-medium">{t.name} {!t.enabled && "· Paused"} {t.alert && "· Alerts on"}</div>
-          <p className="mt-1 text-sm text-muted-foreground">{t.keywords.join(" · ")}</p></div>
+          <p className="mt-1 text-xs text-muted-foreground">{t.scope === "paper" ? "Papers" : t.scope === "technology" ? "Technology" : "All news"}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t.keywords.join(" · ")}</p>
+          {t.description && <p className="mt-1 text-sm text-muted-foreground">{t.description}</p>}</div>
         {actionButtons("topics", t.id, t.name, () => topicEdit(t))}
       </div>)}
     </>}
@@ -98,7 +102,9 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
     {section === "settings" && <div className="space-y-3 rounded-xl border bg-card p-4">
       <p className="text-sm text-muted-foreground">Cached articles are stored on the RKHS server. Retention removes only old, unprotected feed entries. Saved articles, favorites, notes, highlights, collections, cached articles and reading history are retained.</p>
       <label className="grid max-w-xs gap-1 text-sm">Feed retention in days (0 keeps everything)<Input type="number" min={0} max={3650} value={retention} onChange={e => setRetention(e.target.value)} /></label>
-      <Button disabled={busy} onClick={() => void run(() => studioApi("news/settings", "PUT", { retention_days: Number(retention) }))}>Save settings</Button>
+      <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={showImages} onChange={e => setShowImages(e.target.checked)} />
+        Load publisher images <span className="text-xs text-muted-foreground">The server requests images and may visit article pages to find thumbnails.</span></label>
+      <Button disabled={busy} onClick={() => void run(() => studioApi("news/settings", "PUT", { retention_days: Number(retention), show_images: showImages }))}>Save settings</Button>
     </div>}
     <Dialog open={!!edit} onOpenChange={open => { if (!open && !busy) setEdit(null) }}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader><DialogTitle>{edit?.kind === "feed" ? "Feed subscription" : edit?.kind === "topic" ? "Tracked topic" : "Collection"}</DialogTitle>
@@ -106,15 +112,29 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
       {edit?.kind === "feed" && <div className="space-y-3">
         <label className="grid gap-1 text-sm">Name<Input value={edit.value.name} onChange={e => setEdit({ ...edit, value: { ...edit.value, name: e.target.value } })} /></label>
         <label className="grid gap-1 text-sm">Feed URL<Input value={edit.value.url} onChange={e => setEdit({ ...edit, value: { ...edit.value, url: e.target.value } })} placeholder="https://example.org/feed" /></label>
-        <label className="grid gap-1 text-sm">Type<Select value={edit.value.kind} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, kind: v as Feed["kind"], url: v === "hf_papers" ? "https://huggingface.co/api/daily_papers" : edit.value.url === "https://huggingface.co/api/daily_papers" ? "" : edit.value.url } })}>
+        <label className="grid gap-1 text-sm">Type<Select value={edit.value.kind} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, kind: v as Feed["kind"], category: v === "hf_papers" ? "paper" : edit.value.category, url: v === "hf_papers" ? "https://huggingface.co/api/daily_papers" : edit.value.url === "https://huggingface.co/api/daily_papers" ? "" : edit.value.url } })}>
           <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="rss">RSS / Atom</SelectItem><SelectItem value="hf_papers">Hugging Face Daily Papers</SelectItem></SelectContent></Select></label>
+        <label className="grid gap-1 text-sm">Show in<Select value={edit.value.category} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, category: v as Feed["category"] } })}>
+          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="technology">Technology</SelectItem><SelectItem value="paper">Papers</SelectItem></SelectContent></Select></label>
+        <label className="grid gap-1 text-sm">Default journal or venue (optional)
+          <Input value={edit.value.default_venue} placeholder="e.g. Nature Astronomy" onChange={e => setEdit({ ...edit, value: { ...edit.value, default_venue: e.target.value } })} /></label>
         <label className="grid gap-1 text-sm">Refresh interval (minutes)<Input type="number" min={15} max={10080} value={edit.value.interval} onChange={e => setEdit({ ...edit, value: { ...edit.value, interval: Number(e.target.value) } })} /></label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.value.enabled} onChange={e => setEdit({ ...edit, value: { ...edit.value, enabled: e.target.checked } })} /> Enabled</label>
       </div>}
       {edit?.kind === "topic" && <div className="space-y-3">
         <label className="grid gap-1 text-sm">Name<Input value={edit.value.name} onChange={e => setEdit({ ...edit, value: { ...edit.value, name: e.target.value } })} /></label>
         <label className="flex items-center gap-2 text-sm">Color<input type="color" value={edit.value.color} onChange={e => setEdit({ ...edit, value: { ...edit.value, color: e.target.value } })} /></label>
+        <label className="grid gap-1 text-sm">Track in<Select value={edit.value.scope} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, scope: v as Topic["scope"] } })}>
+          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All news</SelectItem><SelectItem value="paper">Papers</SelectItem><SelectItem value="technology">Technology</SelectItem></SelectContent></Select></label>
+        <label className="grid gap-1 text-sm">What are you looking for?
+          <textarea className="min-h-20 rounded-lg border bg-background p-2" maxLength={2000} placeholder="Research on efficient speech recognition for low-power CPUs" value={edit.value.description}
+            onChange={e => setEdit({ ...edit, value: { ...edit.value, description: e.target.value } })} />
+          <span className="text-xs text-muted-foreground">Matches at least two meaningful words from your description. This runs locally.</span></label>
         <label className="grid gap-1 text-sm">Keywords, separated by commas<Input value={keywords} onChange={e => setKeywords(e.target.value)} /></label>
+        <label className="grid gap-1 text-sm">Keyword matching<Select value={edit.value.match_mode} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, match_mode: v as Topic["match_mode"] } })}>
+          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="any">Any keyword</SelectItem><SelectItem value="all">All keywords</SelectItem></SelectContent></Select></label>
+        <label className="grid gap-1 text-sm">Journals or venues, separated by commas (optional)
+          <Input value={venues} onChange={e => setVenues(e.target.value)} placeholder="Nature Astronomy, arXiv" /></label>
         <label className="grid gap-1 text-sm">Excluded terms<Input value={exclude} onChange={e => setExclude(e.target.value)} /></label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.value.enabled} onChange={e => setEdit({ ...edit, value: { ...edit.value, enabled: e.target.checked } })} /> Track topic</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.value.alert} onChange={e => setEdit({ ...edit, value: { ...edit.value, alert: e.target.checked } })} /> Notify in Automation inbox</label>

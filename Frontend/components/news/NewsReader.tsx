@@ -5,9 +5,10 @@ import { Archive, Bookmark, ExternalLink, Languages, Maximize2, Minimize2, Noteb
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { studioApi } from "@/lib/studio-api"
-import { type Article, type Collection, type Highlight, newsDate } from "@/lib/news"
+import { type Article, type Collection, type Highlight, newsDate, arxivPdf } from "@/lib/news"
 import { cn } from "@/lib/utils"
 import NewsTranslation from "./NewsTranslation"
+import NewsImage from "./NewsImage"
 
 const colors: Record<Highlight["color"], string> = {
   yellow: "bg-yellow-300 text-zinc-950", green: "bg-emerald-300 text-zinc-950",
@@ -15,11 +16,12 @@ const colors: Record<Highlight["color"], string> = {
 }
 type Selection = { start: number; end: number; text: string }
 
-export default function NewsReader({ id, collections, onClose, onChange }: {
-  id: string; collections: Collection[]; onClose: () => void; onChange: () => void
+export default function NewsReader({ id, collections, showImages, onClose, onChange }: {
+  id: string; collections: Collection[]; showImages: boolean; onClose: () => void; onChange: () => void
 }) {
   const [article, setArticle] = useState<Article | null>(null)
   const [note, setNote] = useState("")
+  const [venue, setVenue] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [wide, setWide] = useState(false)
@@ -34,7 +36,7 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
     let live = true
     studioApi<{ article: Article }>("news/articles/" + id).then(async d => {
       if (!live) return
-      setArticle(d.article); setNote(d.article.note || "")
+      setArticle(d.article); setNote(d.article.note || ""); setVenue(d.article.venue || "")
       if (!d.article.read) {
         try {
           const result = await studioApi<{ article: Article }>("news/articles/" + id, "PATCH", { read: true })
@@ -68,6 +70,7 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
       const result = await studioApi<{ article: Article }>("news/articles/" + id, "PATCH", data)
       setArticle(result.article)
       if (data.note !== undefined) setNote(result.article.note || "")
+      if (data.venue !== undefined) setVenue(result.article.venue || "")
       changed.current()
       return true
     } catch (e) { setError(e instanceof Error ? e.message : "Update failed"); return false }
@@ -122,11 +125,11 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
     cursor = h.end
   }
   fragments.push(characters.slice(cursor).join(""))
-  return <Dialog open onOpenChange={open => { if (!open && (!article || note === (article.note || "") || window.confirm("Discard unsaved notes?"))) onClose() }}>
+  return <Dialog open onOpenChange={open => { if (!open && (!article || (note === (article.note || "") && venue === (article.venue || "")) || window.confirm("Discard unsaved changes?"))) onClose() }}>
     <DialogContent className={cn("flex max-h-[92dvh] flex-col gap-3 overflow-hidden sm:max-w-4xl", wide && "!top-0 !left-0 !h-dvh !max-h-none !w-screen !max-w-none !translate-x-0 !translate-y-0 !rounded-none")}>
       <DialogHeader className="pr-10">
         <DialogTitle className="text-xl">{article?.title || "Article reader"}</DialogTitle>
-        <DialogDescription>{article ? article.source + " · " + newsDate(article.published) : "Loading article…"}</DialogDescription>
+        <DialogDescription>{article ? article.source + " · " + (article.date_inferred ? "First seen " : "Published ") + newsDate(article.published) : "Loading article…"}</DialogDescription>
       </DialogHeader>
       {error && <p role="alert" className="rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{error}</p>}
       {article && <>
@@ -134,6 +137,7 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ saved: !article.saved })}><Bookmark className={cn("size-4", article.saved && "fill-current")} />{article.saved ? "Saved" : "Save"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ favorite: !article.favorite })}><Star className={cn("size-4", article.favorite && "fill-amber-400 text-amber-400")} /> Favorite</Button>
           <Button size="sm" variant="outline" disabled={busy || article.cached} onClick={() => void cache()}><Archive className="size-4" />{article.cached ? "Available offline" : "Cache article"}</Button>
+          {article.category === "paper" && arxivPdf(article.url) && <Button size="sm" variant="outline" asChild><a href={arxivPdf(article.url)} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Paper PDF</a></Button>}
           <Button size="sm" variant="outline" asChild><a href={article.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Publisher</a></Button>
           <Button size="icon-sm" variant="ghost" aria-label={wide ? "Exit full screen" : "Full screen reader"} onClick={() => setWide(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</Button>
         </div>
@@ -143,6 +147,8 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">
           {tab === "read" && <div className="mx-auto max-w-3xl space-y-3">
+            {showImages && <NewsImage key={article.image_url} article={article} className="h-48 w-full sm:h-60" />}
+            {article.category === "paper" && (article.authors || article.venue) && <p className="text-sm text-muted-foreground">{[article.authors, article.venue].filter(Boolean).join(" · ")}</p>}
             {!article.cached && <p className="text-xs text-muted-foreground">Showing the feed summary. Cache the article for offline reading when the publisher allows it.</p>}
             {selection && <div className="sticky top-0 z-10 space-y-2 rounded-lg border bg-popover p-3 shadow-md">
               <div className="flex flex-wrap items-center gap-2">
@@ -159,6 +165,11 @@ export default function NewsReader({ id, collections, onClose, onChange }: {
               <p className="text-sm text-muted-foreground">This feed has no summary. Open the publisher or cache the article.</p>}
           </div>}
           {tab === "notes" && <div className="space-y-4">
+            {article.category === "paper" && <div className="space-y-2">
+              <label className="grid gap-2 text-sm font-medium">Journal or venue
+                <input className="rounded-lg border bg-background px-3 py-2 font-normal" value={venue} maxLength={200} onChange={e => setVenue(e.target.value)} placeholder="e.g. Nature Astronomy" /></label>
+              <Button size="sm" variant="outline" disabled={busy || venue === article.venue} onClick={() => void patch({ venue })}>Save venue</Button>
+            </div>}
             <label className="grid gap-2 text-sm font-medium">Personal notes
               <textarea dir="auto" className="min-h-32 rounded-lg border bg-background p-3 font-normal" value={note} maxLength={30000} onChange={e => setNote(e.target.value)} /></label>
             <Button disabled={busy || note === article.note} onClick={() => void patch({ note })}>Save notes</Button>
