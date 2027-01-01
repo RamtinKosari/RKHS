@@ -23,9 +23,9 @@ else:
 
 SCHEDULES = ("schedule.daily", "schedule.weekly", "schedule.monthly")
 TRIGGERS = ("storage.file.uploaded", "planner.session.stopped", "planner.item.completed",
-            "finance.transaction.created", "creative.document.saved", *SCHEDULES)
+            "finance.transaction.created", "creative.document.saved", "news.article.matched", *SCHEDULES)
 ACTIONS = ("bookshelf.import_pdf", "storage.copy", "report.weekly", "activity.log",
-           "planner.create_task", "notification.inbox", "creative.snapshot", "finance.budget_alert")
+           "planner.create_task", "notification.inbox", "creative.snapshot", "finance.budget_alert", "news.digest")
 FILTERS = {
     "planner.session.stopped": ("task", "study", "other"),
     "planner.item.completed": ("task", "event", "study"),
@@ -202,6 +202,19 @@ class Automation:
                 finally:
                     tmp.unlink(missing_ok=True)
             return "Copied to " + dest.relative_to(Path(self.root()).resolve()).as_posix()
+        if kind == "news.digest":
+            if not getattr(self, "news_digest", None):
+                raise ValueError("News service is unavailable")
+            folder = self.resolve("Reports/News")
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = folder / ("Digest " + token + ".md")
+            tmp = folder / ("." + uuid.uuid4().hex + ".tmp")
+            try:
+                tmp.write_text(self.news_digest(), encoding="utf-8")
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+            return "Created " + dest.relative_to(Path(self.root()).resolve()).as_posix()
         if kind == "report.weekly":
             now = datetime.now(timezone.utc)
             since = now.timestamp() - 7 * 86400
@@ -342,6 +355,8 @@ def make_blueprint(service):
                 if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
                     raise ValueError("Invalid notification message")
                 item["message"] = message.strip()
+            if a["type"] == "news.digest" and trigger not in SCHEDULES:
+                raise ValueError("News digests require a scheduled trigger")
             if a["type"] == "creative.snapshot" and trigger != "creative.document.saved":
                 raise ValueError("Creative snapshots require a creative save trigger")
             if a["type"] == "finance.budget_alert" and trigger != "finance.transaction.created":

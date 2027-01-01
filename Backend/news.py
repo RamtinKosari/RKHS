@@ -146,7 +146,7 @@ def date_stamp(value):
 
 
 def safe_xml(data):
-    if re.search(br"<!\s*(DOCTYPE|ENTITY)", data, re.I):
+    if b"\x00" in data or re.search(br"<!\s*(DOCTYPE|ENTITY)", data, re.I):
         raise ValueError("XML declarations with entities are not supported.")
     return ET.fromstring(data)
 
@@ -246,8 +246,7 @@ class News:
             CREATE TABLE IF NOT EXISTS reading(id INTEGER PRIMARY KEY, article_id TEXT REFERENCES articles(id) ON DELETE CASCADE,
                 started REAL NOT NULL, seconds INTEGER NOT NULL);
             """)
-            if not db.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone():
-                db.execute("INSERT OR IGNORE INTO meta VALUES ('seeded','1')")
+            if db.execute("INSERT OR IGNORE INTO meta VALUES ('seeded','1')").rowcount:
                 for name, url, kind in FEEDS:
                     db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval) VALUES (?,?,?,1,60)", (name, url, kind))
                 for name, color, keywords in TOPICS:
@@ -333,6 +332,24 @@ class News:
                 db.execute("""DELETE FROM articles WHERE added < ? AND saved=0 AND favorite=0 AND note=''
                            AND highlights='[]' AND body='' AND id NOT IN (SELECT article_id FROM collection_items)
                            AND id NOT IN (SELECT article_id FROM reading)""", (time.time() - days * 86400,))
+
+    def digest(self):
+        """Generate a local digest from the last seven days of indexed articles."""
+        since = time.time() - 7 * 86400
+        with self.connect() as db:
+            rows = db.execute("""SELECT title,url,source,score,published FROM articles
+                WHERE published>=? AND id IN (SELECT article_id FROM article_topics)
+                ORDER BY coalesce(score,-1) DESC,published DESC LIMIT 50""", (since,)).fetchall()
+        lines = ["# Weekly news digest", "", "Topic matches from the last seven days.", ""]
+        for row in rows:
+            title = re.sub(r"[\r\n\[\]\\]", " ", row["title"])
+            source = re.sub(r"[\r\n]", " ", row["source"])
+            url = row["url"].replace("(", "%28").replace(")", "%29")
+            score = f" · {row['score']} votes" if row["score"] is not None else ""
+            lines.append(f"- [{title}]({url}) — {source}{score}")
+        if not rows:
+            lines.append("No matching articles found.")
+        return "\n".join(lines) + "\n"
 
     def start_worker(self):
         if os.environ.get("RKHS_NEWS_WORKER", "1") == "0":
@@ -485,6 +502,15 @@ def make_blueprint(news):
             offset = max(0, int(request.args.get("offset", 0)))
         except ValueError:
             raise ValueError("Invalid offset.")
+        if request.args.get("days"):
+            try:
+                days = int(request.args["days"])
+                if not 1 <= days <= 3650:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Invalid date range.")
+            conditions.append("a.published>=?")
+            args.append(time.time() - days * 86400)
         order = {"latest": "a.published DESC", "oldest": "a.published ASC",
                  "top": "coalesce(a.score,-1) DESC, a.published DESC"}.get(request.args.get("sort", "latest"))
         if not order:
@@ -537,6 +563,10 @@ def make_blueprint(news):
         with news.connect() as db:
             row = row_or_404(db, "articles", ident)
             url = row["url"]
+            if row["body"]:
+                return jsonify(article=article_json(db, row, True))
+            if json.loads(row["highlights"]):
+                raise ValueError("Remove summary highlights before caching the full article.")
         try:
             data, content_type, cache_control, _ = public_fetch(url)
             if "no-store" in cache_control.lower():
@@ -551,7 +581,10 @@ def make_blueprint(news):
         except (OSError, ValueError, TimeoutError) as exc:
             raise ValueError("Could not cache article: " + str(exc)) from exc
         with news.connect() as db:
-            db.execute("UPDATE articles SET body=?,highlights='[]' WHERE id=? AND body=''", (content, ident))
+            current = row_or_404(db, "articles", ident)
+            if json.loads(current["highlights"]):
+                raise ValueError("Remove summary highlights before caching the full article.")
+            db.execute("UPDATE articles SET body=? WHERE id=? AND body=''", (content, ident))
             return jsonify(article=article_json(db, row_or_404(db, "articles", ident), True))
 
     @bp.route("/feeds", methods=["POST"])

@@ -19,6 +19,7 @@ function draft(): Workflow {
 }
 function allowed(trigger: Trigger): ActionType[] {
   const actions: ActionType[] = ["planner.create_task", "notification.inbox", "report.weekly", "activity.log"]
+  if (trigger.startsWith("schedule.")) actions.unshift("news.digest")
   if (trigger === "storage.file.uploaded") actions.unshift("bookshelf.import_pdf", "storage.copy")
   if (trigger === "finance.transaction.created") actions.unshift("finance.budget_alert")
   if (trigger === "creative.document.saved") actions.unshift("creative.snapshot")
@@ -30,6 +31,8 @@ const recipes: { name: string; trigger: Trigger; actions: Action[]; filter?: str
   { name: "Study follow-up", trigger: "planner.session.stopped", filter: "study", actions: [{ type: "planner.create_task", title: "Review study session", days: 1 }] },
   { name: "Budget check", trigger: "finance.transaction.created", filter: "expense", actions: [{ type: "finance.budget_alert" }] },
   { name: "Creative backup", trigger: "creative.document.saved", actions: [{ type: "creative.snapshot" }] },
+  { name: "Weekly news digest", trigger: "schedule.weekly", actions: [{ type: "news.digest" }] },
+  { name: "News topic notification", trigger: "news.article.matched", actions: [{ type: "notification.inbox", message: "{category}: {title}" }] },
   { name: "Weekly review", trigger: "schedule.weekly", actions: [{ type: "report.weekly" }, { type: "notification.inbox", message: "Weekly report is ready" }] },
   { name: "Daily planning", trigger: "schedule.daily", actions: [{ type: "planner.create_task", title: "Plan the day", days: 0 }] },
 ]
@@ -220,6 +223,8 @@ export default function AutomationContent() {
             <SelectTrigger className="w-full"><SelectValue placeholder="Select a saved document" /></SelectTrigger>
             <SelectContent>{documents.map(d => <SelectItem key={d.id} value={d.id}>{d.title}</SelectItem>)}</SelectContent></Select></label>}
         <label className="grid gap-1 text-sm">Title<Input value={sample.title} onChange={e => setSample(s => ({ ...s, title: e.target.value }))} /></label>
+        {manual?.trigger === "news.article.matched" && <label className="grid gap-1 text-sm">Topic
+          <Input value={sample.category} onChange={e => setSample(s => ({ ...s, category: e.target.value, kind: e.target.value }))} /></label>}
         {manual && filters[manual.trigger] && manual.trigger !== "creative.document.saved" && <label className="grid gap-1 text-sm">Type
           <Select value={sample.kind} onValueChange={kind => setSample(s => ({ ...s, kind }))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>{filters[manual.trigger]?.map(k => <SelectItem key={k} value={k}>{k}</SelectItem>)}</SelectContent></Select></label>}

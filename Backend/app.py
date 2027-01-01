@@ -60,6 +60,7 @@ def news_match(event):
                           event["category"] + ": " + event["title"])
 
 news = News(on_match=news_match)
+automation.news_digest = news.digest
 app.register_blueprint(make_news_blueprint(news))
 app.register_blueprint(make_planner_blueprint(
     on_session_stopped=lambda session: automation.emit("planner.session.stopped", {"session_id": session["id"], "kind": session["kind"]}),
