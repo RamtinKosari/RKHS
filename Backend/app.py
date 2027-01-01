@@ -16,6 +16,7 @@ from chat import make_blueprint as make_chat_blueprint
 from planner import make_blueprint as make_planner_blueprint
 from finance import make_blueprint as make_finance_blueprint
 from creative import make_blueprint as make_creative_blueprint
+from automation import Automation, make_blueprint as make_automation_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -48,9 +49,20 @@ app.register_blueprint(make_developer_blueprint())
 app.register_blueprint(make_server_blueprint(lambda: UPLOAD_FOLDER))
 app.register_blueprint(make_images_blueprint())
 app.register_blueprint(make_chat_blueprint())
-app.register_blueprint(make_planner_blueprint())
-app.register_blueprint(make_finance_blueprint())
-app.register_blueprint(make_creative_blueprint(get_upload_folder=lambda: UPLOAD_FOLDER))
+automation = Automation(lambda: UPLOAD_FOLDER)
+app.register_blueprint(make_planner_blueprint(
+    on_session_stopped=lambda session: automation.emit("planner.session.stopped", {"session_id": session["id"], "kind": session["kind"]}),
+    on_item_completed=lambda item: automation.emit("planner.item.completed", {"id": item["id"], "title": item["title"], "kind": item["kind"], "occurrence": item["occurrence"]})))
+app.register_blueprint(make_finance_blueprint(on_transaction_created=lambda t: automation.emit(
+    "finance.transaction.created", {k: t[k] for k in ("id", "title", "kind", "category", "cents", "date")})))
+app.register_blueprint(make_creative_blueprint(get_upload_folder=lambda: UPLOAD_FOLDER,
+    on_document_saved=lambda d: automation.emit("creative.document.saved", {k: d[k] for k in ("id", "title", "kind")})))
+app.register_blueprint(make_automation_blueprint(automation))
+
+
+@app.before_request
+def start_automation_worker():
+    automation.start_worker()
 
 
 def load_passwords():
@@ -244,6 +256,7 @@ def upload_file():
             filename = os.path.basename(dest)
         file.save(dest)
         saved.append(filename)
+        automation.emit("storage.file.uploaded", {"path": relative_from_full(dest)})
 
     return jsonify({"message": "Upload complete", "saved": saved}), 200
 

@@ -11,6 +11,7 @@ __pycache__/
 /.local/planner/
 
 /.local/finance/
-
 /.local/creative/
+/.local/automation/
+
 /.local/drawio/

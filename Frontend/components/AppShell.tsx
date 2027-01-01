@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import dynamic from "next/dynamic"
-import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle, CalendarDays, Wallet, Palette } from "lucide-react"
+import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle, CalendarDays, Wallet, Palette, Workflow } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
@@ -17,13 +17,15 @@ import PlannerContent from "./PlannerContent"
 import PlannerReminders from "./PlannerReminders"
 import FinanceContent from "./FinanceContent"
 import CreativeContent from "./CreativeContent"
+import AutomationContent from "./AutomationContent"
+import AutomationAlerts from "./AutomationAlerts"
 
 const BookshelfContent = dynamic(() => import("./BookshelfContent"), {
   ssr: false,
   loading: () => <p className="text-sm text-muted-foreground">Loading Bookshelf…</p>,
 })
 
-type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "planner" | "finance" | "creative" | "dashboard"
+type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "planner" | "finance" | "creative" | "automation" | "dashboard"
 
 export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
@@ -89,6 +91,9 @@ export default function AppShell() {
               <TabsTrigger value="creative" className="gap-2 px-3 text-xs" aria-label="Creative Studio">
                 <Palette className="w-4 h-4" /><span className="hidden sm:inline">Creative</span>
               </TabsTrigger>
+              <TabsTrigger value="automation" className="gap-2 px-3 text-xs" aria-label="Automation Studio">
+                <Workflow className="w-4 h-4" /><span className="hidden sm:inline">Automation</span>
+              </TabsTrigger>
               <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" aria-label="Dashboard, coming soon" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
@@ -104,6 +109,7 @@ export default function AppShell() {
             <TabsContent value="planner" className="mt-0 hidden" />
             <TabsContent value="finance" className="mt-0 hidden" />
             <TabsContent value="creative" className="mt-0 hidden" />
+            <TabsContent value="automation" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
         </div>
@@ -176,6 +182,7 @@ export default function AppShell() {
         )}
         {activeTab === "finance" && <ErrorBoundary fallback={<p>Personal Finance could not load.</p>}><FinanceContent /></ErrorBoundary>}
         {activeTab === "creative" && <ErrorBoundary fallback={<p>Creative Studio could not load.</p>}><CreativeContent /></ErrorBoundary>}
+        {activeTab === "automation" && <ErrorBoundary fallback={<p>Automation Studio could not load.</p>}><AutomationContent /></ErrorBoundary>}
         {activeTab === "dashboard" && (
           <div className="max-w-7xl mx-auto flex items-center justify-center h-[60vh] text-zinc-500 text-sm">
             Dashboard coming soon.
@@ -183,6 +190,7 @@ export default function AppShell() {
         )}
       </main>
       <PlannerReminders onOpen={() => changeTab("planner")} />
+      <AutomationAlerts onOpen={() => changeTab("automation")} />
     </div>
   )
 }

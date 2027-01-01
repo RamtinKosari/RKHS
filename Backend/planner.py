@@ -170,7 +170,7 @@ class PlannerStore:
             db.close()
 
 
-def make_blueprint(path=None):
+def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
     bp = Blueprint("planner", __name__, url_prefix="/api/planner")
     store = PlannerStore(path or os.environ.get("RKHS_PLANNER_DB") or
                          Path(__file__).resolve().parents[1] / ".local/planner/planner.sqlite3")
@@ -258,11 +258,18 @@ def make_blueprint(path=None):
                 if (local.time() != start.time() or not _matches(local.date(), start.date(), item["recurrence"])
                         or (item["until"] and local.date() > _day(item["until"]))):
                     raise Invalid("Invalid occurrence")
+                previous_status = item["status"]
+                if item["recurrence"] != "none":
+                    old = db.execute("SELECT status FROM statuses WHERE item_id=? AND occurrence=?", (item_id, key)).fetchone()
+                    if old:
+                        previous_status = old["status"]
                 if item["recurrence"] == "none":
                     item["status"] = status
                     db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), item_id))
                 else:
                     db.execute("INSERT OR REPLACE INTO statuses VALUES (?, ?, ?)", (item_id, key, status))
+            if status == "done" and previous_status != "done" and on_item_completed:
+                on_item_completed(dict(item, id=item_id, occurrence=key))
             return jsonify(ok=True)
         except Invalid as exc:
             return error(exc)
@@ -341,6 +348,8 @@ def make_blueprint(path=None):
                               (time.time(), session_id)).rowcount:
                 return error("Active timer not found", 404)
             row = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if on_session_stopped:
+            on_session_stopped(dict(row))
         return jsonify(session=dict(row))
 
     @bp.delete("/sessions/<session_id>")
