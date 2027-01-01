@@ -103,6 +103,13 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
       setSelection(null); window.getSelection()?.removeAllRanges()
     }
   }
+  async function removeLink() {
+    if (!window.confirm("Remove this LinkedIn link and its notes from News?")) return
+    setBusy(true); setError("")
+    try { await studioApi("news/links/" + id, "DELETE"); changed.current(); onClose() }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not remove link") }
+    finally { setBusy(false) }
+  }
   async function membership(collectionId: number) {
     if (!article) return
     setBusy(true); setError("")
@@ -136,7 +143,8 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
         <div className="flex flex-wrap items-center gap-1">
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ saved: !article.saved })}><Bookmark className={cn("size-4", article.saved && "fill-current")} />{article.saved ? "Saved" : "Save"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ favorite: !article.favorite })}><Star className={cn("size-4", article.favorite && "fill-amber-400 text-amber-400")} /> Favorite</Button>
-          <Button size="sm" variant="outline" disabled={busy || article.cached} onClick={() => void cache()}><Archive className="size-4" />{article.cached ? "Available offline" : "Cache article"}</Button>
+          {!article.manual && <Button size="sm" variant="outline" disabled={busy || article.cached} onClick={() => void cache()}><Archive className="size-4" />{article.cached ? "Available offline" : "Cache article"}</Button>}
+          {!!article.manual && <Button size="sm" variant="outline" disabled={busy} onClick={() => void removeLink()}><Trash2 className="size-4" /> Remove link</Button>}
           {article.category === "paper" && arxivPdf(article.url) && <Button size="sm" variant="outline" asChild><a href={arxivPdf(article.url)} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Paper PDF</a></Button>}
           <Button size="sm" variant="outline" asChild><a href={article.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Publisher</a></Button>
           <Button size="icon-sm" variant="ghost" aria-label={wide ? "Exit full screen" : "Full screen reader"} onClick={() => setWide(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</Button>
@@ -149,7 +157,8 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
           {tab === "read" && <div className="mx-auto max-w-3xl space-y-3">
             {showImages && <NewsImage key={article.image_url} article={article} className="h-48 w-full sm:h-60" />}
             {article.category === "paper" && (article.authors || article.venue) && <p className="text-sm text-muted-foreground">{[article.authors, article.venue].filter(Boolean).join(" · ")}</p>}
-            {!article.cached && <p className="text-xs text-muted-foreground">Showing the feed summary. Cache the article for offline reading when the publisher allows it.</p>}
+            {!!article.manual && <p className="text-xs text-muted-foreground">Manually saved excerpt. Open LinkedIn for the original post.</p>}
+            {!article.manual && !article.cached && <p className="text-xs text-muted-foreground">Showing the feed summary. Cache the article for offline reading when the publisher allows it.</p>}
             {selection && <div className="sticky top-0 z-10 space-y-2 rounded-lg border bg-popover p-3 shadow-md">
               <div className="flex flex-wrap items-center gap-2">
                 {(Object.keys(colors) as Highlight["color"][]).map(c => <button key={c} aria-label={c + " highlight"} onClick={() => setColor(c)}

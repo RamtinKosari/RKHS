@@ -12,6 +12,7 @@ import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
 import NewsStats from "./news/NewsStats"
 import NewsImage from "./news/NewsImage"
+import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
 type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
@@ -110,7 +111,10 @@ export default function NewsContent() {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><Newspaper className="size-6" /> News</h1>
         <p className="mt-1 text-sm text-muted-foreground">Your local reading desk for feeds, research and discoveries.</p></div>
+      <div className="flex flex-wrap gap-2">
+      <LinkedInLinkDialog onAdded={a => { change(); void loadOverview(); setArticle(a.id) }} />
       <Button variant="outline" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn("size-4", refreshing && "animate-spin")} /> Refresh feeds</Button>
+      </div>
     </div>
     <div className="grid gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
       <nav aria-label="News sections" className="flex gap-1 overflow-x-auto lg:flex-col lg:overflow-visible">
