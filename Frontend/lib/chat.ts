@@ -25,9 +25,10 @@ export class ChatRequestError extends Error {
 }
 
 export async function chatRequest<T>(path: string, options: {
-  method?: string; identity?: string; token?: string; json?: unknown; form?: FormData; direct?: boolean; signal?: AbortSignal
+  method?: string; identity?: string; token?: string; admin?: string; json?: unknown; form?: FormData; direct?: boolean; signal?: AbortSignal
 } = {}): Promise<T> {
   const headers = chatHeaders(options.identity, options.token)
+  if (options.admin) headers["X-Chat-Admin"] = options.admin
   if (options.json !== undefined) headers["Content-Type"] = "application/json"
   const response = await fetch(apiUrl("/api/chat" + path, { absolute: options.direct }), {
     method: options.method || "GET", headers, signal: options.signal, cache: "no-store",

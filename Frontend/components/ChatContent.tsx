@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
 
 type Saved = { identity?: string; name?: string; rooms?: SavedRoom[] }
-type Dialog = "create" | "join" | "name" | "info" | "password" | null
+type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | null
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`
 
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
@@ -150,6 +150,8 @@ export default function ChatContent() {
   const fileInput = useRef<HTMLInputElement>(null)
   const stick = useRef(true)
   const lastId = useRef(0)
+  const messagesRef = useRef<ChatMessage[]>([])
+  useEffect(() => { messagesRef.current = messages }, [messages])
   const room = rooms.find((r) => r.id === active) || PUBLIC_ROOM
   const token = savedRooms.find((r) => r.id === active)?.token
 
@@ -199,7 +201,9 @@ export default function ChatContent() {
       if (inFlight) return
       inFlight = true
       try {
-        const data = await chatRequest<{ messages: ChatMessage[]; more: boolean }>(roomPath(active) + "/messages", {
+        const known = [...new Set(messagesRef.current.flatMap((m) => [m.id, ...(m.reply ? [m.reply.id] : [])]))].slice(-500)
+        const data = await chatRequest<{ messages: ChatMessage[]; more: boolean; removed: number[] }>(
+          roomPath(active) + "/messages" + (known.length ? "?known=" + known.join(",") : ""), {
           identity, token, signal: controller.signal,
         })
         if (cancelled) return
@@ -209,7 +213,9 @@ export default function ChatContent() {
           const newest = data.messages.at(-1)?.id || 0
           if (newest > lastId.current && !stick.current) setUnread(true)
           setMessages((old) => {
-            const map = new Map(old.map((m) => [m.id, m]))
+            const removed = new Set(data.removed || [])
+            const map = new Map(old.filter((m) => !removed.has(m.id)).map((m) => [m.id,
+              m.reply && removed.has(m.reply.id) ? { ...m, reply: null } : m]))
             data.messages.forEach((m) => map.set(m.id, m))
             const merged = [...map.values()].sort((a, b) => a.id - b.id)
             return JSON.stringify(old) === JSON.stringify(merged) ? old : merged
@@ -337,12 +343,24 @@ export default function ChatContent() {
     } catch (e) { setError(e instanceof Error ? e.message : "Could not add reaction.") }
   }
   async function remove(m: ChatMessage) {
-    if (!window.confirm("Delete this message and its attachments?")) return
+    if (!window.confirm("Permanently delete this message and its attachments?")) return
     const targetRoom = active
     try {
-      const result = await chatRequest<{ message: ChatMessage }>(roomPath(active) + `/messages/${m.id}`, { method: "DELETE", identity, token })
-      if (activeRef.current === targetRoom) updateMessage(result.message)
+      await chatRequest(roomPath(active) + `/messages/${m.id}`, { method: "DELETE", identity, token })
+      if (activeRef.current === targetRoom) {
+        setMessages((p) => p.filter((x) => x.id !== m.id).map((x) => x.reply?.id === m.id ? { ...x, reply: null } : x))
+        setResults((p) => p?.filter((x) => x.id !== m.id).map((x) => x.reply?.id === m.id ? { ...x, reply: null } : x) ?? null)
+      }
     } catch (e) { setError(e instanceof Error ? e.message : "Could not delete message.") }
+  }
+  async function clearHistory(e: FormEvent) {
+    e.preventDefault()
+    if (fieldName !== "CLEAR") return
+    setBusy(true); setError("")
+    try {
+      await chatRequest(roomPath(active) + "/history", { method: "DELETE", identity, token, admin: password })
+      setMessages([]); setResults(null); setMore(false); setReply(null); setEditing(null); setDialog(null); setPassword("")
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not clear history.") } finally { setBusy(false) }
   }
   async function older() {
     if (!messages.length || busy) return
@@ -392,6 +410,7 @@ export default function ChatContent() {
           <div className="min-w-0 flex-1"><h2 className="truncate font-semibold">{room.name}</h2>
             <p className="text-xs text-muted-foreground">{room.private ? "Private group" : "Anyone with server access can read and post"}</p></div>
           <Button variant="ghost" size="icon-sm" aria-label="Search messages" onClick={() => { setSearchOpen(!searchOpen); setQuery(""); setResults(null) }}><Search /></Button>
+          {(!room.private || room.owner) && <Button variant="ghost" size="icon-sm" aria-label="Clear chat history" onClick={() => openDialog("clear")}><Trash2 /></Button>}
           {room.private && <Button variant="outline" size="sm" onClick={() => openDialog("info")}><LockKeyhole /> Group info</Button>}
         </header>
         {searchOpen && <div className="border-b p-2"><Input autoFocus placeholder="Search message text…" value={query} onChange={(e) => setQuery(e.target.value)} /></div>}
@@ -433,8 +452,16 @@ export default function ChatContent() {
         </form>
       </section>
     </div>
-    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : "Private group info"} close={closeDialog}>
-      {dialog === "info" ? <div className="space-y-3">
+    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : "Private group info"} close={closeDialog}>
+      {dialog === "clear" ? <form className="space-y-3" onSubmit={(e) => void clearHistory(e)}>
+        <p className="text-sm text-destructive">Permanently remove every message and attachment in this room for everyone.</p>
+        {!room.private && <label className="block space-y-1 text-sm"><span>Server chat admin token</span>
+          <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" /></label>}
+        <label className="block space-y-1 text-sm"><span>Type CLEAR to confirm</span>
+          <Input required value={fieldName} onChange={(e) => setFieldName(e.target.value)} /></label>
+        <Button type="submit" variant="destructive" disabled={busy || fieldName !== "CLEAR"}>Clear history</Button>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </form> : dialog === "info" ? <div className="space-y-3">
         <p className="font-medium">{room.name}</p><p className="text-sm text-muted-foreground">Share this invite code and the group password with the people you want to join.</p>
         <Input id="chat-invite" readOnly value={room.invite || ""} onFocus={(e) => e.target.select()} />
         <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copyInvite()}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy invite"}</Button>

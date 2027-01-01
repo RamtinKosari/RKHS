@@ -46,7 +46,8 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.post(path + "/reaction", headers=self.bob, json={"emoji": "👍"}).json["message"]["reactions"][0]["count"], 1)
         self.assertEqual(self.client.post(path + "/reaction", headers=self.bob, json={"emoji": "👍"}).json["message"]["reactions"], [])
         self.assertEqual(self.client.delete(path, headers=self.bob).status_code, 403)
-        self.assertTrue(self.client.delete(path, headers=self.alice).json["message"]["deleted"])
+        self.assertEqual(self.client.delete(path, headers=self.alice).json["deletedId"], mid)
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
     def test_private_group_access_and_revocation(self):
         room, alice = self.group()
@@ -62,6 +63,21 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.post(path + "/leave", headers=bob).status_code, 200)
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
+
+    def test_clear_history_and_remove_reply_previews(self):
+        first = self.send("public", self.alice, "secret text").json["message"]["id"]
+        self.send("public", self.bob, "reply", replyTo=str(first))
+        self.client.delete(self.base + f"/rooms/public/messages/{first}", headers=self.alice)
+        data = self.client.get(self.base + f"/rooms/public/messages?known={first}").json
+        self.assertEqual(data["removed"], [first])
+        self.assertIsNone(data["messages"][0]["reply"])
+        self.assertEqual(self.client.delete(self.base + "/rooms/public/history").status_code, 403)
+        token = (Path(self.temp.name) / "admin-token").read_text().strip()
+        self.assertEqual(self.client.delete(self.base + "/rooms/public/history", headers={"X-Chat-Admin": token}).status_code, 200)
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
+        room, alice = self.group()
+        self.send(room["id"], alice, "private")
+        self.assertEqual(self.client.delete(self.base + "/rooms/" + room["id"] + "/history", headers=alice).status_code, 200)
 
     def test_owner_can_rotate_password_and_revoke_other_sessions(self):
         room, alice = self.group()

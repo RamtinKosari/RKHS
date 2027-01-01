@@ -1,5 +1,6 @@
 """Persistent local chat rooms. Private room access requires a scoped bearer token."""
 import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -129,6 +130,11 @@ def make_blueprint(data_dir=None):
                     try:
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.executescript(SCHEMA)
+                        # Remove legacy tombstones and their reply previews.
+                        conn.execute("UPDATE messages SET reply_to=NULL WHERE reply_to IN (SELECT id FROM messages WHERE deleted=1)")
+                        conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE deleted=1)")
+                        conn.execute("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE deleted=1)")
+                        conn.execute("DELETE FROM messages WHERE deleted=1")
                         conn.commit()
                         (root / "chat.sqlite3").chmod(0o600)
                     finally:
@@ -145,6 +151,20 @@ def make_blueprint(data_dir=None):
             raise
         finally:
             conn.close()
+
+    def admin_token():
+        configured = os.environ.get("RKHS_CHAT_ADMIN_TOKEN")
+        if configured:
+            return configured
+        path = root / "admin-token"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return path.read_text().strip()
+        with os.fdopen(fd, "w") as out:
+            token = secrets.token_urlsafe(32)
+            out.write(token + "\n")
+        return token
 
     def rate(action, count, seconds=60):
         key = (action, request.remote_addr or "unknown")
@@ -339,7 +359,19 @@ def make_blueprint(data_dir=None):
             rows = rows[:100]
             if order == "DESC":
                 rows.reverse()
-            return jsonify(messages=[serialize(conn, r, viewer) for r in rows], more=more)
+            known = request.args.get("known", "")
+            try:
+                ids = {int(v) for v in known.split(",") if v} if known else set()
+            except ValueError as exc:
+                raise ChatError("Invalid message IDs.") from exc
+            if len(ids) > 500 or any(not 0 < v <= 9223372036854775807 for v in ids):
+                raise ChatError("Invalid message IDs.")
+            present = set()
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                present = {r[0] for r in conn.execute(
+                    f"SELECT id FROM messages WHERE room_id=? AND id IN ({placeholders})", [room_id, *ids])}
+            return jsonify(messages=[serialize(conn, r, viewer) for r in rows], more=more, removed=sorted(ids - present))
 
     @bp.post("/rooms/<room_id>/messages")
     def send_message(room_id):
@@ -409,23 +441,46 @@ def make_blueprint(data_dir=None):
             row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
             return jsonify(message=serialize(conn, row, user["id"]))
 
+    def erase_messages(conn, room_id, mid=None):
+        condition = "room_id=?" + (" AND id=?" if mid is not None else "")
+        args = (room_id, mid) if mid is not None else (room_id,)
+        subquery = f"SELECT id FROM messages WHERE {condition}"
+        paths = [uploads / r[0] for r in conn.execute(
+            f"SELECT storage_name FROM attachments WHERE message_id IN ({subquery})", args)]
+        conn.execute(f"UPDATE messages SET reply_to=NULL WHERE reply_to IN ({subquery})", args)
+        conn.execute(f"DELETE FROM reactions WHERE message_id IN ({subquery})", args)
+        conn.execute(f"DELETE FROM attachments WHERE message_id IN ({subquery})", args)
+        conn.execute(f"DELETE FROM messages WHERE {condition}", args)
+        return paths
+
     @bp.delete("/rooms/<room_id>/messages/<int:mid>")
     def delete_message(room_id, mid):
         with database() as conn:
             room_access(conn, room_id)
             user = identity(conn)
-            row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=?", (mid, room_id)).fetchone()
+            row = conn.execute("SELECT author_id FROM messages WHERE id=? AND room_id=?", (mid, room_id)).fetchone()
             if not row or row["author_id"] != user["id"]:
                 raise ChatError("You can only delete your own messages.", 403)
-            paths = [uploads / r[0] for r in conn.execute("SELECT storage_name FROM attachments WHERE message_id=?", (mid,))]
-            conn.execute("DELETE FROM attachments WHERE message_id=?", (mid,))
-            conn.execute("DELETE FROM reactions WHERE message_id=?", (mid,))
-            conn.execute("UPDATE messages SET body='',deleted=1,edited_at=? WHERE id=?", (_now(), mid))
-            row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
-            result = serialize(conn, row, user["id"])
+            paths = erase_messages(conn, room_id, mid)
         for path in paths:
             path.unlink(missing_ok=True)
-        return jsonify(message=result)
+        return jsonify(deletedId=mid)
+
+    @bp.delete("/rooms/<room_id>/history")
+    def clear_history(room_id):
+        rate("clear-history", 10)
+        with database() as conn:
+            room = room_access(conn, room_id)
+            if room_id == PUBLIC:
+                supplied = request.headers.get("X-Chat-Admin", "")
+                if not hmac.compare_digest(supplied.encode(), admin_token().encode()):
+                    raise ChatError("A valid server chat admin token is required.", 403)
+            elif not room.get("owner"):
+                raise ChatError("Only the group creator can clear group history.", 403)
+            paths = erase_messages(conn, room_id)
+        for path in paths:
+            path.unlink(missing_ok=True)
+        return jsonify(ok=True)
 
     @bp.post("/rooms/<room_id>/messages/<int:mid>/reaction")
     def react(room_id, mid):
