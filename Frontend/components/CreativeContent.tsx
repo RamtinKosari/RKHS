@@ -62,11 +62,12 @@ export default function CreativeContent() {
     setCurrent(d => d && d.content.xml !== xml ? { ...d, content: { ...d.content, xml } } : d)
     setDirty(true)
   }, [])
-  async function save() {
+  async function save(xml?: string) {
     if (!current) return
     setBusy(true); setError("")
     try {
-      const { document } = await studioApi<{ document: CreativeDocument }>(`creative/documents${current.id ? "/" + current.id : ""}`, current.id ? "PUT" : "POST", current)
+      const documentToSave = xml === undefined ? current : { ...current, content: { ...current.content, xml } }
+      const { document } = await studioApi<{ document: CreativeDocument }>(`creative/documents${current.id ? "/" + current.id : ""}`, current.id ? "PUT" : "POST", documentToSave)
       setCurrent(document); setDirty(false); await load()
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save") }
     finally { setBusy(false) }
@@ -157,7 +158,8 @@ export default function CreativeContent() {
             {!drawio && <p className="text-xs text-muted-foreground">Set RKHS_DRAWIO_URL on the backend to enable your self-hosted editor.</p>}
           </div>}
           {current.kind === "diagram" && useDrawio && drawio
-            ? <DrawioEditor key={`${current.id || "new"}:${editorVersion}`} url={drawio} xml={current.content.xml} onChange={updateXml} />
+            ? <DrawioEditor key={editorVersion} url={drawio} xml={current.content.xml} onChange={updateXml}
+                onSave={xml => { if (!busy && current.title.trim()) { updateXml(xml); void save(xml) } }} />
             : <CreativeCanvas key={`${current.id || "new"}:${editorVersion}`} kind={current.kind} shapes={current.content.shapes}
               onChange={(shapes: Shape[]) => update({ content: { ...current.content, shapes } })} onUpload={upload} />}
         </>}
