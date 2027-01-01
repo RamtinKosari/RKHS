@@ -158,7 +158,7 @@ export default function NewsContent() {
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
         {section === "researchCollections" && <ResearchCollections onOpen={setArticle} />}
         {section === "experiments" && <ExperimentQueue />}
-        {section === "trends" && <NewsTrends onTopic={selectTopic} />}
+        {section === "trends" && <NewsTrends onTopic={selectTopic} onOpen={setArticle} />}
         {section === "network" && <PaperNetwork initial={networkPaper} />}
         {section === "models" && <ModelExplorer />}
         {section === "radar" && <ResearchRadar onOpen={setArticle} />}

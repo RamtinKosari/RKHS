@@ -32,14 +32,67 @@ def trend_report(db, days, now=None):
                 current_total=totals["current"] or 0, topics=topics)
 
 
+def parse_day(value):
+    try:
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError()
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ValueError("Use dates in YYYY-MM-DD format.") from None
+
+
+def date_window(start, end):
+    first, last = parse_day(start), parse_day(end)
+    days = (last - first).days + 1
+    if not 1 <= days <= 366:
+        raise ValueError("Choose a period between 1 and 366 days.")
+    if last.date() > datetime.now(timezone.utc).date():
+        raise ValueError("The end date cannot be in the future.")
+    return first, last + timedelta(days=1), days
+
+
+def trend_details(db, topic_id, start, end, offset=0):
+    first, stop, _ = date_window(start, end)
+    topic = db.execute("SELECT id,name,color FROM topics WHERE id=?", (topic_id,)).fetchone()
+    if not topic:
+        raise ValueError("Topic not found.")
+    args = (topic_id, first.timestamp(), stop.timestamp())
+    joined = """ FROM article_topics t JOIN articles a ON a.id=t.article_id
+        WHERE t.topic_id=? AND a.published>=? AND a.published<?"""
+    total = db.execute("SELECT count(*)" + joined, args).fetchone()[0]
+    sources = [dict(r) for r in db.execute("SELECT a.source,count(*) AS count" + joined +
+        " GROUP BY a.source ORDER BY count DESC,a.source LIMIT 10", args)]
+    rows = db.execute("SELECT a.id,a.title,a.url,a.source,a.published,a.date_inferred,a.category" + joined +
+                      " ORDER BY a.published DESC,a.id LIMIT 30 OFFSET ?", (*args, offset)).fetchall()
+    return dict(topic=dict(topic), start=start, end=end, total=total, sources=sources,
+                items=[dict(r) for r in rows], offset=offset)
+
+
 def register_trends(bp, news):
     @bp.get("/trends")
     def trends():
-        try:
-            days = int(request.args.get("days", 7))
-        except ValueError:
-            raise ValueError("Invalid trend period.")
-        if days not in (7, 30):
-            raise ValueError("Choose 7 or 30 days.")
+        if "start" in request.args or "end" in request.args:
+            _, last, days = date_window(request.args.get("start"), request.args.get("end"))
+            anchor = last - timedelta(days=1)
+        else:
+            try:
+                days = int(request.args.get("days", 7))
+            except ValueError:
+                raise ValueError("Invalid trend period.")
+            if days not in (7, 30):
+                raise ValueError("Choose 7 or 30 days.")
+            anchor = None
         with news.connect() as db:
-            return jsonify(trend_report(db, days))
+            return jsonify(trend_report(db, days, anchor))
+
+    @bp.get("/trends/details")
+    def details():
+        try:
+            topic_id = int(request.args.get("topic", ""))
+            offset = int(request.args.get("offset", 0))
+            if topic_id < 1 or offset < 0:
+                raise ValueError()
+        except ValueError:
+            raise ValueError("Invalid topic or page.")
+        with news.connect() as db:
+            return jsonify(trend_details(db, topic_id, request.args.get("start"), request.args.get("end"), offset))
