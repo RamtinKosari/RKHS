@@ -3,7 +3,7 @@ import type { ChatAttachment, ChatMessage } from "./chat"
 
 export type ChatCrypto = { version: 1; salt: string; envelope: string }
 export type Keyring = { active: string; keys: Record<string, string> }
-export type FileSecret = { name: string; mime: string; keyId: string; fileId: string; kind?: "voice"; duration?: number }
+export type FileSecret = { name: string; mime: string; keyId: string; fileId: string; kind?: "voice"; duration?: number; waveform?: number[] }
 type Payload = { text: string; files: FileSecret[] }
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -78,7 +78,7 @@ export async function decryptMessage(room: string, ring: Keyring, message: ChatM
     if (typeof payload.text !== "string" || !Array.isArray(payload.files)) throw new Error()
     return { ...message, body: payload.text, attachments: message.attachments.map((a, i) => {
       const secret = payload.files[i]
-      return secret ? { ...a, name: secret.name, mime: secret.mime, secret } : a
+      return secret ? { ...a, name: secret.name, mime: secret.mime, kind: secret.kind, duration: secret.duration, waveform: secret.waveform, secret } : a
     }), reply: message.reply ? { ...message.reply, body: "Original message" } : null }
   } catch {
     return { ...message, body: "Unable to decrypt this message.", attachments: [], reply: null }

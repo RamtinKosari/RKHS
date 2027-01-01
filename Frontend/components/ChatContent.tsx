@@ -5,6 +5,7 @@ import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { analyzeVoice, LiveDictation, PendingVoice, SpeechTranscript, VoicePlayer, VoiceRecorder, type VoiceInfo } from "./ChatVoice"
 import { createCrypto, decryptFile, decryptMessage, encryptFile, encryptText, newFileId, unlockCrypto, derivePassword, type FileSecret, type Keyring } from "@/lib/chat-crypto"
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
 
@@ -26,13 +27,25 @@ function Modal({ title, children, close, wide = false }: { title: string; childr
   </div>
 }
 
-function Attachment({ item, room, token, ring }: { item: ChatAttachment; room: string; token?: string; ring?: Keyring }) {
+function Attachment({ item, room, token, ring, ensureIdentity }: {
+  item: ChatAttachment; room: string; token?: string; ring?: Keyring; ensureIdentity: () => Promise<string>
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useState("")
   const [open, setOpen] = useState(false)
   const [error, setError] = useState("")
   const [downloading, setDownloading] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [seek, setSeek] = useState<{ time: number } | null>(null)
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const itemRef = useRef(item)
+  useEffect(() => { itemRef.current = item }, [item])
+  useEffect(() => {
+    if (seek && audioRef.current) {
+      audioRef.current.currentTime = seek.time
+      void audioRef.current.play().catch(() => {})
+    }
+  }, [seek, url])
   const image = item.mime.startsWith("image/")
   const media = image || item.mime.startsWith("video/") || item.mime.startsWith("audio/")
   useEffect(() => {
@@ -47,7 +60,7 @@ function Attachment({ item, room, token, ring }: { item: ChatAttachment; room: s
     if (!media || !open || !ref.current) return
     const controller = new AbortController()
     let objectUrl = ""
-    chatFile(room, item.id, token, true, controller.signal).then((blob) => item.secret && ring ? decryptFile(room, ring, item, blob) : blob).then((blob) => {
+    chatFile(room, item.id, token, true, controller.signal).then((blob) => itemRef.current.secret && ring ? decryptFile(room, ring, itemRef.current, blob) : blob).then((blob) => {
       if (!controller.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
     }).catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Preview unavailable.") })
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl("") }
@@ -70,11 +83,18 @@ function Attachment({ item, room, token, ring }: { item: ChatAttachment; room: s
     </div>
     {open && !url && !error && <p className="text-xs text-muted-foreground">Loading preview…</p>}
     {/* Authenticated media is loaded as a local blob after the user requests it. */}
-    {/* eslint-disable-next-line @next/next/no-img-element */}
     {url && image && <button type="button" onClick={() => setExpanded(true)} aria-label={`Expand ${item.name}`}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></button>}
     {url && item.mime.startsWith("video/") && <video src={url} controls className="max-h-80 max-w-full rounded-lg" />}
-    {url && item.mime.startsWith("audio/") && <audio src={url} controls className="max-w-full" />}
+    {url && item.kind === "voice" && <VoicePlayer src={url} waveform={item.waveform} duration={item.duration} seekTo={seek} />}
+    {url && item.kind !== "voice" && item.mime.startsWith("audio/") && <audio ref={audioRef} src={url} controls className="max-w-full" />}
+    {!ring && (item.mime.startsWith("audio/") || item.mime.startsWith("video/")) && <SpeechTranscript
+      ensureIdentity={ensureIdentity} load={() => chatFile(room, item.id, token)} onSeek={(time) => {
+        setOpen(true); setSeek({ time })
+        if (audioRef.current) { audioRef.current.currentTime = time; void audioRef.current.play().catch(() => {}) }
+      }} />}
+    {ring && (item.kind === "voice" || item.mime.startsWith("audio/")) && <p className="text-xs text-muted-foreground">Server transcription is disabled for encrypted audio.</p>}
     {url && (image || item.mime.startsWith("video/")) && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}><Maximize2 /> Expand preview</Button>}
     {expanded && url && <Modal title={item.name} close={() => setExpanded(false)} wide>
       <div className="flex items-center justify-center">
@@ -117,8 +137,8 @@ function Avatar({ name, src }: { name: string; src?: string | null }) {
   </div>
 }
 
-function MessageCard({ message: m, room, token, ring, onReply, onEdit, onDelete, onReact }: {
-  message: ChatMessage; room: string; token?: string; ring?: Keyring; onReply: (m: ChatMessage) => void
+function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, onEdit, onDelete, onReact }: {
+  message: ChatMessage; room: string; token?: string; ring?: Keyring; ensureIdentity: () => Promise<string>; onReply: (m: ChatMessage) => void
   onEdit: (m: ChatMessage) => void; onDelete: (m: ChatMessage) => void; onReact: (m: ChatMessage, emoji: string) => void
 }) {
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
@@ -135,7 +155,7 @@ function MessageCard({ message: m, room, token, ring, onReply, onEdit, onDelete,
           <span className="font-medium">{m.reply.author}</span> · {m.reply.body || "Attachment"}</div>}
         {m.deleted ? <p className="text-sm">Message deleted</p> : <>
           {m.body && <MessageText text={m.body} />}
-          {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} ring={ring} />)}
+          {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} ring={ring} ensureIdentity={ensureIdentity} />)}
         </>}
       </div>
       {!m.deleted && <div className="relative flex flex-wrap items-center gap-1">
@@ -181,6 +201,7 @@ export default function ChatContent() {
   const [copied, setCopied] = useState(false)
   const [body, setBody] = useState("")
   const [files, setFiles] = useState<File[]>([])
+  const [voiceInfo, setVoiceInfo] = useState<Map<File, VoiceInfo>>(new Map())
   const [reply, setReply] = useState<ChatMessage | null>(null)
   const [editing, setEditing] = useState<ChatMessage | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -277,7 +298,7 @@ export default function ChatContent() {
           if (e instanceof ChatRequestError && e.status === 403 && active !== PUBLIC_ROOM.id && activeRef.current === active) {
             activeRef.current = PUBLIC_ROOM.id; stick.current = true; lastId.current = 0
             setRooms((p) => p.filter((r) => r.id !== active)); setSavedRooms((p) => p.filter((r) => r.id !== active))
-            setActive(PUBLIC_ROOM.id); setMessages([]); setMore(false); setBody(""); setFiles([]); setReply(null); setEditing(null)
+            setActive(PUBLIC_ROOM.id); setMessages([]); setMore(false); setBody(""); setFiles([]); setVoiceInfo(new Map()); setReply(null); setEditing(null)
             setDialog(null); setSearchOpen(false); setQuery(""); setResults(null)
             setError("Private group access expired or was revoked. Join again with the current invite and password.")
           } else setConnectionError(e instanceof Error ? e.message : "Chat unavailable.")
@@ -317,7 +338,7 @@ export default function ChatContent() {
     const next = rooms.find((r) => r.id === id)
     if (next?.crypto && !rings[id]) setDialog("unlock")
     setConnectionError(""); setActive(id); setMessages([]); setMore(false); setLoading(true); setUnread(false)
-    setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
+    setBody(""); setFiles([]); setVoiceInfo(new Map()); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
   }
   function openDialog(d: Dialog) {
     setFieldName(d === "name" ? name : ""); setPassword(""); setInvite(""); setCopied(false); setAvatarFile(null); setError(""); setDialog(d)
@@ -397,6 +418,11 @@ export default function ChatContent() {
       setError("Attach up to five files totaling 50 MB."); return
     }
     setFiles(combined); setError("")
+    for (const file of Array.from(incoming)) {
+      if (file.type.startsWith("audio/")) void analyzeVoice(file).then((info) => {
+        if (info) setVoiceInfo((p) => new Map(p).set(file, info))
+      })
+    }
   }
   function updateMessage(m: ChatMessage) {
     setMessages((old) => old.some((x) => x.id === m.id) ? old.map((x) => x.id === m.id ? m : x) : [...old, m].sort((a, b) => a.id - b.id))
@@ -418,13 +444,16 @@ export default function ChatContent() {
         const form = new FormData()
         if (ring) {
           const secrets: FileSecret[] = files.map((f) => ({
-            name: f.name, mime: /^(image\/(png|jpeg|webp|gif)|video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|wav|ogg|webm))$/.test(f.type) ? f.type : "application/octet-stream",
-            keyId: ring.active, fileId: newFileId(),
+            name: f.name, mime: /^(image\/(png|jpeg|webp|gif)|video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|wav|ogg|webm))$/.test(f.type.split(";")[0]) ? f.type.split(";")[0] : "application/octet-stream",
+            keyId: ring.active, fileId: newFileId(), ...(voiceInfo.get(f) || {}),
           }))
           form.set("body", await encryptText(active, ring, body, secrets))
           for (let i = 0; i < files.length; i++) form.append("files", await encryptFile(active, ring, files[i], secrets[i].fileId))
         } else {
           form.set("body", body); files.forEach((f) => form.append("files", f))
+          form.set("voice", JSON.stringify(Object.fromEntries(files.flatMap((f, i) => {
+            const info = voiceInfo.get(f); return info ? [[String(i), info]] : []
+          }))))
         }
         if (reply) form.set("replyTo", String(reply.id))
         result = await chatRequest(roomPath(active) + "/messages", { method: "POST", identity: auth, token, form, direct: true })
@@ -432,7 +461,7 @@ export default function ChatContent() {
       if (ring) result.message = await decryptMessage(active, ring, result.message)
       if (sendingRoom === activeRef.current) {
         stick.current = true; setUnread(false); updateMessage(result.message)
-        setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false)
+        setBody(""); setFiles([]); setVoiceInfo(new Map()); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false)
       }
     } catch (e) { setError(e instanceof Error ? e.message : "Could not send message.") } finally { setBusy(false); composer.current?.focus() }
   }
@@ -530,7 +559,7 @@ export default function ChatContent() {
           {!loading && searchOpen && query.trim() && results?.length === 0 && <p className="text-center text-sm text-muted-foreground">No matching messages.</p>}
           {!loading && (!room.crypto || ring) && !(searchOpen && query.trim()) && !messages.length && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
             <MessageCircle className="size-8" /><p className="text-sm">No messages yet. Start the conversation.</p></div>}
-          {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token} ring={ring}
+          {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token} ring={ring} ensureIdentity={ensureIdentity}
             onReply={(item) => { setReply(item); setEditing(null); composer.current?.focus() }}
             onEdit={(item) => { setEditing(item); setReply(null); setBody(item.body); setFiles([]); composer.current?.focus() }}
             onDelete={(item) => void remove(item)} onReact={(item, emoji) => void react(item, emoji)} />)}
@@ -547,15 +576,22 @@ export default function ChatContent() {
           {!!files.length && <div className="flex flex-wrap gap-1">{files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-full border px-2 py-1 text-xs">
             <Paperclip className="size-3" />{f.name} · {chatSize(f.size)}
             <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((p) => p.filter((_, n) => n !== i))}><X className="size-3" /></button></span>)}</div>}
+          {files.map((f, i) => voiceInfo.get(f) && <PendingVoice key={i} file={f} info={voiceInfo.get(f)!} />)}
           <textarea ref={composer} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={2}
             placeholder={editing ? "Edit your message…" : "Write a message…"} className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }} />
           <div className="flex items-center gap-2">
             <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
             <Button type="button" variant="outline" size="sm" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Upload /> Attach</Button>
+            {!editing && <VoiceRecorder key={active} disabled={busy} onError={setError} onRecorded={(file, info) => {
+              setVoiceInfo((p) => new Map(p).set(file, info)); addFiles([file])
+            }} />}
             <span className="hidden text-xs text-muted-foreground sm:inline">Shift + Enter for a new line</span>
             <Button type="submit" className="ml-auto" disabled={!ready || busy || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
           </div>
+          {!editing && !room.crypto && <LiveDictation key={active} ensureIdentity={ensureIdentity} onError={setError}
+            onText={(text) => setBody((p) => (p ? p.trimEnd() + " " : "") + text)} />}
+          {room.crypto && <p className="text-xs text-muted-foreground">Voice recordings stay encrypted. Server speech recognition is unavailable in this room.</p>}
         </form>
       </section>
     </div>

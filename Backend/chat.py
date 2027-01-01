@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_room_id ON messages(room_id, id);
 CREATE TABLE IF NOT EXISTS attachments (
  id TEXT PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id), name TEXT NOT NULL,
- mime TEXT NOT NULL, size INTEGER NOT NULL, storage_name TEXT NOT NULL
+ mime TEXT NOT NULL, size INTEGER NOT NULL, storage_name TEXT NOT NULL,
+ kind TEXT, duration REAL, waveform TEXT
 );
 CREATE TABLE IF NOT EXISTS reactions (
  message_id INTEGER NOT NULL REFERENCES messages(id), identity_id TEXT NOT NULL REFERENCES identities(id),
@@ -159,6 +160,10 @@ def make_blueprint(data_dir=None):
                         for column in ("avatar_file", "avatar_mime", "avatar_version"):
                             if column not in columns:
                                 conn.execute(f"ALTER TABLE identities ADD COLUMN {column} TEXT")
+                        attachment_columns = {r[1] for r in conn.execute("PRAGMA table_info(attachments)")}
+                        for column, sql_type in (("kind", "TEXT"), ("duration", "REAL"), ("waveform", "TEXT")):
+                            if column not in attachment_columns:
+                                conn.execute(f"ALTER TABLE attachments ADD COLUMN {column} {sql_type}")
                         if "crypto_json" not in {r[1] for r in conn.execute("PRAGMA table_info(rooms)")}:
                             conn.execute("ALTER TABLE rooms ADD COLUMN crypto_json TEXT")
                         (root / "avatars").mkdir(exist_ok=True, mode=0o700)
@@ -244,7 +249,9 @@ def make_blueprint(data_dir=None):
 
     def serialize(conn, row, viewer=None):
         attachments = [dict(a) for a in conn.execute(
-            "SELECT id,name,mime,size FROM attachments WHERE message_id=? ORDER BY rowid", (row["id"],))]
+            "SELECT id,name,mime,size,kind,duration,waveform FROM attachments WHERE message_id=? ORDER BY rowid", (row["id"],))]
+        for attachment in attachments:
+            attachment["waveform"] = json.loads(attachment["waveform"]) if attachment["waveform"] else None
         reactions = []
         for r in conn.execute("""SELECT emoji, COUNT(*) AS count,
                                 MAX(CASE WHEN identity_id=? THEN 1 ELSE 0 END) AS mine
@@ -532,6 +539,12 @@ def make_blueprint(data_dir=None):
         if len(body) > 100000:
             raise ChatError("Message is too long.")
         files = [f for f in request.files.getlist("files") if f.filename]
+        try:
+            voice = json.loads(request.form.get("voice", "{}"))
+        except (ValueError, TypeError) as exc:
+            raise ChatError("Invalid voice metadata.") from exc
+        if not isinstance(voice, dict):
+            raise ChatError("Invalid voice metadata.")
         if len(files) > MAX_FILES or (not body and not files):
             raise ChatError("Write a message or attach up to five files.")
         saved, total = [], 0
@@ -554,7 +567,7 @@ def make_blueprint(data_dir=None):
                 cursor = conn.execute("""INSERT INTO messages(room_id,author_id,author_name,body,created_at,reply_to)
                                         VALUES (?,?,?,?,?,?)""", (room_id, user["id"], user["name"], body, _now(), reply))
                 mid = cursor.lastrowid
-                for file in files:
+                for index, file in enumerate(files):
                     name, file_id, storage = _filename(file.filename), uuid.uuid4().hex, uuid.uuid4().hex
                     path = uploads / storage
                     size, head = 0, b""
@@ -570,7 +583,21 @@ def make_blueprint(data_dir=None):
                     mime = "application/octet-stream" if room.get("crypto") else _media_type(head, name)
                     if room.get("crypto") and name != "encrypted.bin":
                         raise ChatError("Encrypted rooms require encrypted attachments.")
-                    conn.execute("INSERT INTO attachments VALUES (?,?,?,?,?,?)", (file_id, mid, name, mime, size, storage))
+                    kind, duration, waveform = None, None, None
+                    meta = voice.get(str(index)) if not room.get("crypto") else None
+                    if meta:
+                        if not isinstance(meta, dict) or not isinstance(meta.get("duration"), (int, float)) or not 0 < meta["duration"] <= 120:
+                            raise ChatError("Invalid voice message duration.")
+                        peaks = meta.get("waveform", [])
+                        if not isinstance(peaks, list) or len(peaks) > 100 or any(not isinstance(v, (float, int)) or not 0 <= v <= 1 for v in peaks):
+                            raise ChatError("Invalid voice waveform.")
+                        if mime == "video/webm":
+                            mime = "audio/webm"
+                        if mime not in ("audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/mpeg"):
+                            raise ChatError("Unsupported voice recording.")
+                        kind, duration, waveform = "voice", meta["duration"], json.dumps(peaks)
+                    conn.execute("INSERT INTO attachments(id,message_id,name,mime,size,storage_name,kind,duration,waveform) VALUES (?,?,?,?,?,?,?,?,?)",
+                                 (file_id, mid, name, mime, size, storage, kind, duration, waveform))
                 row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
                 result = serialize(conn, row, user["id"])
             return jsonify(message=result), 201
