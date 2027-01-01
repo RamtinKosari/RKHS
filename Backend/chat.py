@@ -1,0 +1,442 @@
+"""Persistent local chat rooms. Private room access requires a scoped bearer token."""
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from flask import Blueprint, jsonify, request, send_file
+from werkzeug.security import check_password_hash, generate_password_hash
+
+MAX_FILE = 50 * 1024 * 1024
+MAX_FILES = 5
+MAX_BODY = 8000
+SESSION_SECONDS = 90 * 86400
+REACTIONS = ("👍", "❤️", "😂", "🎉", "👀")
+PUBLIC = "public"
+
+
+class ChatError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _json():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ChatError("Expected a JSON object.")
+    return data
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _name(value):
+    value = str(value or "").strip()
+    if not 1 <= len(value) <= 32 or any(ord(c) < 32 for c in value):
+        raise ChatError("Display names must contain 1 to 32 characters.")
+    return value
+
+
+def _filename(value):
+    value = (value or "file").replace("\\", "/").split("/")[-1]
+    value = "".join(c for c in value if ord(c) >= 32 and c != "\x7f").strip()
+    return value[:180] or "file"
+
+
+def _media_type(head, name):
+    """Only serve recognized raster images and media inline. Everything else downloads."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[4:8] == b"ftyp" and Path(name).suffix.lower() in (".mp4", ".m4v", ".mov", ".m4a"):
+        return "audio/mp4" if Path(name).suffix.lower() == ".m4a" else "video/mp4"
+    if head.startswith(b"\x1aE\xdf\xa3") and Path(name).suffix.lower() == ".webm":
+        return "video/webm"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head.startswith(b"OggS") and Path(name).suffix.lower() in (".ogg", ".oga", ".ogv", ".opus"):
+        return "video/ogg" if name.lower().endswith(".ogv") else "audio/ogg"
+    if Path(name).suffix.lower() == ".mp3" and (head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 255 and head[1] & 224 == 224)):
+        return "audio/mpeg"
+    return "application/octet-stream"
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS identities (
+ id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rooms (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
+ invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, author_id TEXT NOT NULL REFERENCES identities(id),
+ author_name TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, edited_at TEXT,
+ deleted INTEGER NOT NULL DEFAULT 0, reply_to INTEGER REFERENCES messages(id)
+);
+CREATE INDEX IF NOT EXISTS messages_room_id ON messages(room_id, id);
+CREATE TABLE IF NOT EXISTS attachments (
+ id TEXT PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id), name TEXT NOT NULL,
+ mime TEXT NOT NULL, size INTEGER NOT NULL, storage_name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reactions (
+ message_id INTEGER NOT NULL REFERENCES messages(id), identity_id TEXT NOT NULL REFERENCES identities(id),
+ emoji TEXT NOT NULL, PRIMARY KEY(message_id, identity_id, emoji)
+);
+"""
+
+
+def make_blueprint(data_dir=None):
+    bp = Blueprint("chat", __name__, url_prefix="/api/chat")
+    root = Path(data_dir or os.environ.get("RKHS_CHAT_DIR") or Path(__file__).resolve().parents[1] / ".local" / "chat")
+    uploads = root / "files"
+    initialized = False
+    init_lock = threading.Lock()
+    limits = defaultdict(deque)
+    limit_lock = threading.Lock()
+
+    @contextmanager
+    def database():
+        nonlocal initialized
+        if not initialized:
+            with init_lock:
+                if not initialized:
+                    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    uploads.mkdir(exist_ok=True, mode=0o700)
+                    conn = sqlite3.connect(root / "chat.sqlite3", timeout=15)
+                    try:
+                        conn.execute("PRAGMA journal_mode=WAL")
+                        conn.executescript(SCHEMA)
+                        conn.commit()
+                        (root / "chat.sqlite3").chmod(0o600)
+                    finally:
+                        conn.close()
+                    initialized = True
+        conn = sqlite3.connect(root / "chat.sqlite3", timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def rate(action, count, seconds=60):
+        key = (action, request.remote_addr or "unknown")
+        now = time.monotonic()
+        with limit_lock:
+            if len(limits) > 10000:
+                for k in list(limits):
+                    if not limits[k] or limits[k][-1] < now - 120:
+                        del limits[k]
+            q = limits[key]
+            while q and q[0] <= now - seconds:
+                q.popleft()
+            if len(q) >= count:
+                raise ChatError("Too many requests. Try again shortly.", 429)
+            q.append(now)
+
+    def identity(conn):
+        token = request.headers.get("X-Chat-Identity", "")
+        if not token or len(token) > 128:
+            raise ChatError("Set up your chat identity first.", 401)
+        row = conn.execute("SELECT * FROM identities WHERE token_hash=?", (_hash(token),)).fetchone()
+        if not row:
+            raise ChatError("Chat identity expired. Create a new identity.", 401)
+        return row
+
+    def room_access(conn, room_id):
+        if room_id == PUBLIC:
+            return {"id": PUBLIC, "name": "Public chat", "private": False}
+        token = request.headers.get("X-Chat-Token", "")
+        if not token or len(token) > 128:
+            raise ChatError("Private room access required.", 403)
+        row = conn.execute("""SELECT r.* FROM rooms r JOIN sessions s ON s.room_id=r.id
+                           WHERE r.id=? AND s.token_hash=? AND s.expires>?""",
+                           (room_id, _hash(token), time.time())).fetchone()
+        if not row:
+            raise ChatError("Private room access expired or is invalid.", 403)
+        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"]}
+
+    def session(conn, room_id):
+        token = secrets.token_urlsafe(32)
+        conn.execute("INSERT INTO sessions VALUES (?,?,?)", (_hash(token), room_id, time.time() + SESSION_SECONDS))
+        return token
+
+    def serialize(conn, row, viewer=None):
+        attachments = [dict(a) for a in conn.execute(
+            "SELECT id,name,mime,size FROM attachments WHERE message_id=? ORDER BY rowid", (row["id"],))]
+        reactions = []
+        for r in conn.execute("""SELECT emoji, COUNT(*) AS count,
+                                MAX(CASE WHEN identity_id=? THEN 1 ELSE 0 END) AS mine
+                                FROM reactions WHERE message_id=? GROUP BY emoji""", (viewer, row["id"])):
+            reactions.append({"emoji": r["emoji"], "count": r["count"], "mine": bool(r["mine"])})
+        reply = None
+        if row["reply_to"]:
+            parent = conn.execute("SELECT id,author_name,body,deleted FROM messages WHERE id=? AND room_id=?",
+                                  (row["reply_to"], row["room_id"])).fetchone()
+            if parent:
+                reply = {"id": parent["id"], "author": parent["author_name"],
+                         "body": "Message deleted" if parent["deleted"] else parent["body"][:160]}
+        return {"id": row["id"], "author": row["author_name"], "body": row["body"],
+                "mine": row["author_id"] == viewer, "createdAt": row["created_at"],
+                "editedAt": row["edited_at"], "deleted": bool(row["deleted"]),
+                "attachments": attachments, "reactions": reactions, "reply": reply}
+
+    def viewer_id(conn):
+        try:
+            return identity(conn)["id"]
+        except ChatError:
+            return None
+
+    @bp.errorhandler(ChatError)
+    def handle_error(error):
+        return jsonify(error=str(error)), error.status
+
+    @bp.after_request
+    def response_headers(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return response
+
+    @bp.post("/identity")
+    def create_identity():
+        rate("identity", 40)
+        name = _name(_json().get("name"))
+        token, ident = secrets.token_urlsafe(32), uuid.uuid4().hex
+        with database() as conn:
+            conn.execute("INSERT INTO identities VALUES (?,?,?)", (ident, _hash(token), name))
+        return jsonify(token=token, name=name), 201
+
+    @bp.put("/identity")
+    def update_identity():
+        name = _name(_json().get("name"))
+        with database() as conn:
+            user = identity(conn)
+            conn.execute("UPDATE identities SET name=? WHERE id=?", (name, user["id"]))
+        return jsonify(name=name)
+
+    @bp.get("/rooms/<room_id>")
+    def get_room(room_id):
+        with database() as conn:
+            return jsonify(room_access(conn, room_id))
+
+    @bp.post("/groups")
+    def create_group():
+        rate("create-group", 10)
+        data = _json()
+        name = str(data.get("name", "")).strip()
+        password = data.get("password", "")
+        if not 1 <= len(name) <= 64 or any(ord(c) < 32 for c in name):
+            raise ChatError("Group names must contain 1 to 64 characters.")
+        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+            raise ChatError("Use a group password of 8 to 128 characters.")
+        room_id, invite = uuid.uuid4().hex, secrets.token_urlsafe(24)
+        with database() as conn:
+            identity(conn)
+            conn.execute("INSERT INTO rooms VALUES (?,?,?,?,?)",
+                         (room_id, name, generate_password_hash(password), invite, _now()))
+            token = session(conn, room_id)
+        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite}, token=token), 201
+
+    @bp.post("/groups/join")
+    def join_group():
+        rate("join-group", 15)
+        data = _json()
+        invite, password = data.get("invite", ""), data.get("password", "")
+        if not isinstance(invite, str) or len(invite) > 128 or not isinstance(password, str) or len(password) > 128:
+            raise ChatError("Invalid invite or password.", 403)
+        with database() as conn:
+            identity(conn)
+            room = conn.execute("SELECT * FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
+            if not room or not check_password_hash(room["password_hash"], password):
+                raise ChatError("Invalid invite or password.", 403)
+            token = session(conn, room["id"])
+        return jsonify(room={"id": room["id"], "name": room["name"], "private": True, "invite": room["invite"]}, token=token)
+
+    @bp.post("/rooms/<room_id>/leave")
+    def leave_room(room_id):
+        if room_id == PUBLIC:
+            raise ChatError("The public room cannot be left.")
+        with database() as conn:
+            room_access(conn, room_id)
+            conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash=?",
+                         (room_id, _hash(request.headers.get("X-Chat-Token", ""))))
+        return jsonify(ok=True)
+
+    @bp.get("/rooms/<room_id>/messages")
+    def messages(room_id):
+        with database() as conn:
+            room_access(conn, room_id)
+            viewer = viewer_id(conn)
+            try:
+                after = int(request.args["after"]) if "after" in request.args else None
+                before = int(request.args["before"]) if "before" in request.args else None
+            except ValueError as exc:
+                raise ChatError("Invalid message cursor.") from exc
+            if any(v is not None and not 0 <= v <= 9223372036854775807 for v in (after, before)):
+                raise ChatError("Invalid message cursor.")
+            query = request.args.get("q", "").strip()[:100]
+            where, args = ["room_id=?"], [room_id]
+            if after is not None:
+                where.append("id>?"); args.append(after)
+            if before is not None:
+                where.append("id<?"); args.append(before)
+            if query:
+                where.append("deleted=0 AND instr(lower(body), lower(?))>0"); args.append(query)
+            order = "ASC" if after is not None else "DESC"
+            rows = conn.execute(f"SELECT * FROM messages WHERE {' AND '.join(where)} ORDER BY id {order} LIMIT 101", args).fetchall()
+            more = len(rows) > 100
+            rows = rows[:100]
+            if order == "DESC":
+                rows.reverse()
+            return jsonify(messages=[serialize(conn, r, viewer) for r in rows], more=more)
+
+    @bp.post("/rooms/<room_id>/messages")
+    def send_message(room_id):
+        rate("send", 120)
+        if request.content_length and request.content_length > MAX_FILE + 1024 * 1024:
+            raise ChatError("Attachments must total 50 MB or less.", 413)
+        body = request.form.get("body", "").strip()
+        if len(body) > MAX_BODY:
+            raise ChatError("Messages are limited to 8000 characters.")
+        files = [f for f in request.files.getlist("files") if f.filename]
+        if len(files) > MAX_FILES or (not body and not files):
+            raise ChatError("Write a message or attach up to five files.")
+        saved, total = [], 0
+        try:
+            with database() as conn:
+                room_access(conn, room_id)
+                user = identity(conn)
+                reply = request.form.get("replyTo") or None
+                if reply:
+                    try:
+                        reply = int(reply)
+                    except ValueError as exc:
+                        raise ChatError("Invalid reply.") from exc
+                    if not conn.execute("SELECT 1 FROM messages WHERE id=? AND room_id=? AND deleted=0", (reply, room_id)).fetchone():
+                        raise ChatError("The message being replied to was not found.")
+                cursor = conn.execute("""INSERT INTO messages(room_id,author_id,author_name,body,created_at,reply_to)
+                                        VALUES (?,?,?,?,?,?)""", (room_id, user["id"], user["name"], body, _now(), reply))
+                mid = cursor.lastrowid
+                for file in files:
+                    name, file_id, storage = _filename(file.filename), uuid.uuid4().hex, uuid.uuid4().hex
+                    path = uploads / storage
+                    size, head = 0, b""
+                    saved.append(path)
+                    with path.open("xb") as out:
+                        while chunk := file.stream.read(64 * 1024):
+                            if len(head) < 32:
+                                head += chunk[:32-len(head)]
+                            size += len(chunk); total += len(chunk)
+                            if total > MAX_FILE:
+                                raise ChatError("Attachments must total 50 MB or less.", 413)
+                            out.write(chunk)
+                    mime = _media_type(head, name)
+                    conn.execute("INSERT INTO attachments VALUES (?,?,?,?,?,?)", (file_id, mid, name, mime, size, storage))
+                row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
+                result = serialize(conn, row, user["id"])
+            return jsonify(message=result), 201
+        except Exception:
+            for path in saved:
+                path.unlink(missing_ok=True)
+            raise
+
+    @bp.patch("/rooms/<room_id>/messages/<int:mid>")
+    def edit_message(room_id, mid):
+        body = _json().get("body", "")
+        if not isinstance(body, str) or len(body.strip()) > MAX_BODY:
+            raise ChatError("Message text must be at most 8000 characters.")
+        body = body.strip()
+        with database() as conn:
+            room_access(conn, room_id)
+            user = identity(conn)
+            row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=? AND deleted=0", (mid, room_id)).fetchone()
+            if not row or row["author_id"] != user["id"]:
+                raise ChatError("You can only edit your own messages.", 403)
+            if not body and not conn.execute("SELECT 1 FROM attachments WHERE message_id=?", (mid,)).fetchone():
+                raise ChatError("A message needs text or an attachment.")
+            conn.execute("UPDATE messages SET body=?,edited_at=? WHERE id=?", (body, _now(), mid))
+            row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
+            return jsonify(message=serialize(conn, row, user["id"]))
+
+    @bp.delete("/rooms/<room_id>/messages/<int:mid>")
+    def delete_message(room_id, mid):
+        with database() as conn:
+            room_access(conn, room_id)
+            user = identity(conn)
+            row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=?", (mid, room_id)).fetchone()
+            if not row or row["author_id"] != user["id"]:
+                raise ChatError("You can only delete your own messages.", 403)
+            paths = [uploads / r[0] for r in conn.execute("SELECT storage_name FROM attachments WHERE message_id=?", (mid,))]
+            conn.execute("DELETE FROM attachments WHERE message_id=?", (mid,))
+            conn.execute("DELETE FROM reactions WHERE message_id=?", (mid,))
+            conn.execute("UPDATE messages SET body='',deleted=1,edited_at=? WHERE id=?", (_now(), mid))
+            row = conn.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
+            result = serialize(conn, row, user["id"])
+        for path in paths:
+            path.unlink(missing_ok=True)
+        return jsonify(message=result)
+
+    @bp.post("/rooms/<room_id>/messages/<int:mid>/reaction")
+    def react(room_id, mid):
+        rate("reaction", 240)
+        emoji = _json().get("emoji")
+        if emoji not in REACTIONS:
+            raise ChatError("Unsupported reaction.")
+        with database() as conn:
+            room_access(conn, room_id)
+            user = identity(conn)
+            row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=? AND deleted=0", (mid, room_id)).fetchone()
+            if not row:
+                raise ChatError("Message not found.", 404)
+            existing = conn.execute("SELECT 1 FROM reactions WHERE message_id=? AND identity_id=? AND emoji=?",
+                                    (mid, user["id"], emoji)).fetchone()
+            if existing:
+                conn.execute("DELETE FROM reactions WHERE message_id=? AND identity_id=? AND emoji=?", (mid, user["id"], emoji))
+            else:
+                conn.execute("INSERT INTO reactions VALUES (?,?,?)", (mid, user["id"], emoji))
+            return jsonify(message=serialize(conn, row, user["id"]))
+
+    @bp.get("/rooms/<room_id>/files/<file_id>")
+    def get_file(room_id, file_id):
+        with database() as conn:
+            room_access(conn, room_id)
+            row = conn.execute("""SELECT a.* FROM attachments a JOIN messages m ON m.id=a.message_id
+                                WHERE a.id=? AND m.room_id=? AND m.deleted=0""", (file_id, room_id)).fetchone()
+            if not row:
+                raise ChatError("File not found.", 404)
+            path = uploads / row["storage_name"]
+            if not path.is_file():
+                raise ChatError("File not found.", 404)
+            inline = request.args.get("inline") == "1" and row["mime"] != "application/octet-stream"
+            return send_file(path, mimetype=row["mime"] if inline else "application/octet-stream",
+                             as_attachment=not inline, download_name=row["name"], conditional=True)
+
+    return bp

@@ -12,6 +12,7 @@ from utilities_documents import make_blueprint as make_documents_blueprint
 from utilities_developer import make_blueprint as make_developer_blueprint
 from utilities_server import make_blueprint as make_server_blueprint
 from utilities_images import make_blueprint as make_images_blueprint
+from chat import make_blueprint as make_chat_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -43,6 +44,7 @@ app.register_blueprint(make_documents_blueprint())
 app.register_blueprint(make_developer_blueprint())
 app.register_blueprint(make_server_blueprint(lambda: UPLOAD_FOLDER))
 app.register_blueprint(make_images_blueprint())
+app.register_blueprint(make_chat_blueprint())
 
 
 def load_passwords():

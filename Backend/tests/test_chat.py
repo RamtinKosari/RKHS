@@ -1,0 +1,96 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from flask import Flask
+from Backend.chat import make_blueprint
+
+
+class ChatTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.app = Flask(__name__)
+        self.app.register_blueprint(make_blueprint(self.temp.name))
+        self.client = self.app.test_client()
+        self.base = "/api/chat"
+        self.alice = self.user("Alice")
+        self.bob = self.user("Bob")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def user(self, name):
+        r = self.client.post(self.base + "/identity", json={"name": name})
+        self.assertEqual(r.status_code, 201)
+        return {"X-Chat-Identity": r.json["token"]}
+
+    def group(self):
+        r = self.client.post(self.base + "/groups", headers=self.alice, json={"name": "Private", "password": "secret-password"})
+        self.assertEqual(r.status_code, 201)
+        room = r.json["room"]
+        headers = {**self.alice, "X-Chat-Token": r.json["token"]}
+        return room, headers
+
+    def send(self, room, headers, body="", **fields):
+        return self.client.post(self.base + "/rooms/" + room + "/messages", headers=headers, data={"body": body, **fields})
+
+    def test_public_read_write_edit_react_delete(self):
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
+        self.assertEqual(self.send("public", {}, "hello").status_code, 401)
+        r = self.send("public", self.alice, "hello")
+        mid = r.json["message"]["id"]
+        path = self.base + f"/rooms/public/messages/{mid}"
+        self.assertEqual(self.client.patch(path, headers=self.bob, json={"body": "bad"}).status_code, 403)
+        self.assertEqual(self.client.patch(path, headers=self.alice, json={"body": "edited"}).json["message"]["body"], "edited")
+        self.assertEqual(self.client.post(path + "/reaction", headers=self.bob, json={"emoji": "👍"}).json["message"]["reactions"][0]["count"], 1)
+        self.assertEqual(self.client.post(path + "/reaction", headers=self.bob, json={"emoji": "👍"}).json["message"]["reactions"], [])
+        self.assertEqual(self.client.delete(path, headers=self.bob).status_code, 403)
+        self.assertTrue(self.client.delete(path, headers=self.alice).json["message"]["deleted"])
+
+    def test_private_group_access_and_revocation(self):
+        room, alice = self.group()
+        path = self.base + "/rooms/" + room["id"]
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.get(path + "/messages", headers=self.bob).status_code, 403)
+        self.assertEqual(self.send(room["id"], self.bob, "no").status_code, 403)
+        self.assertEqual(self.client.post(self.base + "/groups/join", headers=self.bob, json={"invite": room["invite"], "password": "incorrect"}).status_code, 403)
+        joined = self.client.post(self.base + "/groups/join", headers=self.bob, json={"invite": room["invite"], "password": "secret-password"})
+        bob = {**self.bob, "X-Chat-Token": joined.json["token"]}
+        self.assertEqual(self.send(room["id"], alice, "private text").status_code, 201)
+        self.assertEqual(self.client.get(path + "/messages", headers=bob).json["messages"][0]["body"], "private text")
+        self.assertEqual(self.client.post(path + "/leave", headers=bob).status_code, 200)
+        self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
+
+    def test_attachment_access_and_safe_download(self):
+        room, alice = self.group()
+        r = self.send(room["id"], alice, files=(io.BytesIO(b"<script>alert(1)</script>"), "page.html"))
+        attachment = r.json["message"]["attachments"][0]
+        self.assertEqual(attachment["mime"], "application/octet-stream")
+        path = self.base + f"/rooms/{room['id']}/files/{attachment['id']}"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        response = self.client.get(path + "?inline=1", headers=alice)
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.data, b"<script>alert(1)</script>")
+        response.close()
+        self.assertEqual(self.client.get(self.base + f"/rooms/public/files/{attachment['id']}").status_code, 404)
+        mid = r.json["message"]["id"]
+        self.client.delete(self.base + f"/rooms/{room['id']}/messages/{mid}", headers=alice)
+        self.assertEqual(self.client.get(path, headers=alice).status_code, 404)
+        self.assertEqual(list((Path(self.temp.name) / "files").iterdir()), [])
+
+    def test_reply_search_and_validation(self):
+        first = self.send("public", self.alice, "Searchable phrase").json["message"]["id"]
+        second = self.send("public", self.bob, "reply", replyTo=str(first)).json["message"]
+        self.assertEqual(second["reply"]["id"], first)
+        self.assertEqual(len(self.client.get(self.base + "/rooms/public/messages?q=phrase").json["messages"]), 1)
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages?after=9999999999999999999999999").status_code, 400)
+        self.assertEqual(self.client.post(self.base + "/identity", json=[]).status_code, 400)
+        self.assertEqual(self.send("public", self.alice).status_code, 400)
+        self.assertEqual(self.client.post(self.base + "/groups", headers=self.alice, json={"name": "x", "password": "short"}).status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
