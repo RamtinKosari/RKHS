@@ -113,3 +113,7 @@ Open a paper and choose **Paper Network**, or select a recent paper in the netwo
 ## Trend Detection
 
 Open **Trends** to compare enabled topics across the latest 7 or 30 UTC calendar days and the preceding equal period. The current day is partial. Charts show locally indexed publication counts and the number of sources in the current period. Select a topic to open its articles. Feed coverage, duplicates and topic changes affect the results.
+
+## Experiment Queue
+
+Queue a model from Model Explorer or create an experiment in **Experiment Queue**. Record a source URL, hardware, notes and results. Move experiments between queued, testing, paused and completed. Adding the same source URL again returns the existing experiment. The queue records your work and does not run models.

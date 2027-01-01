@@ -31,12 +31,14 @@ if __package__:
     from .news_models import register_models
     from .news_network import register_network
     from .news_trends import register_trends
+    from .news_experiments import register_experiments
 else:
     from utilities_developer import PinnedConnection
     from news_radar import register_radar, refresh_due_watches
     from news_models import register_models
     from news_network import register_network
     from news_trends import register_trends
+    from news_experiments import register_experiments
 
 log = logging.getLogger(__name__)
 MAX_RESPONSE = 4 * 1024 * 1024
@@ -1356,6 +1358,7 @@ def make_blueprint(news):
         news.wake.set()
         return jsonify(imported=count)
 
+    register_experiments(bp, news, canonical_url, text_field)
     register_trends(bp, news)
     register_network(bp, news, public_fetch)
     register_models(bp, news, public_fetch)

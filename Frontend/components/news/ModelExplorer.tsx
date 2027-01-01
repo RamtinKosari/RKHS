@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Cpu, ExternalLink, RefreshCw } from "lucide-react"
+import { Cpu, ExternalLink, FlaskConical, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { studioApi } from "@/lib/studio-api"
@@ -16,6 +16,7 @@ export default function ModelExplorer() {
   const [manual, setManual] = useState("")
   const [selected, setSelected] = useState<Model[]>([])
   const [busy, setBusy] = useState("")
+  const [queued, setQueued] = useState<string[]>([])
   const [error, setError] = useState("")
   useEffect(() => {
     const controller = new AbortController()
@@ -37,6 +38,13 @@ export default function ModelExplorer() {
       if (manual === id) { setManual(""); setQuery("") }
     } catch (e) { setError(e instanceof Error ? e.message : "Metadata refresh failed") }
     finally { setBusy("") }
+  }
+  async function queue(id: string) {
+    setError("")
+    try {
+      await studioApi("news/experiments", "POST", { name: id, url: "https://huggingface.co/" + id })
+      setQueued(old => [...old, id])
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not queue model") }
   }
   function toggle(model: Model) {
     if (selected.some(m => m.id === model.id)) setSelected(selected.filter(m => m.id !== model.id))
@@ -67,8 +75,9 @@ export default function ModelExplorer() {
     <div className="grid gap-3 xl:grid-cols-2">{models.map(m => <div key={m.id} className="space-y-3 rounded-xl border bg-card p-4">
       <a href={"https://huggingface.co/" + m.id} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 font-semibold hover:underline">{m.id}<ExternalLink className="size-3" /></a>
       {m.fetched ? details(m) : <p className="text-sm text-muted-foreground">{m.summary}</p>}
-      <div className="flex gap-2"><Button size="sm" variant="outline" disabled={!!busy} onClick={() => void refresh(m.id)}><RefreshCw className="size-3" /> Refresh metadata</Button>
-        <Button size="sm" variant={selected.some(x => x.id === m.id) ? "secondary" : "ghost"} disabled={selected.length >= 3 && !selected.some(x => x.id === m.id)} onClick={() => toggle(m)}>{selected.some(x => x.id === m.id) ? "Selected" : "Compare"}</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!!busy} onClick={() => void refresh(m.id)}><RefreshCw className="size-3" /> Refresh metadata</Button>
+        <Button size="sm" variant={selected.some(x => x.id === m.id) ? "secondary" : "ghost"} disabled={selected.length >= 3 && !selected.some(x => x.id === m.id)} onClick={() => toggle(m)}>{selected.some(x => x.id === m.id) ? "Selected" : "Compare"}</Button>
+        <Button size="sm" variant="outline" disabled={queued.includes(m.id)} onClick={() => void queue(m.id)}><FlaskConical className="size-3" />{queued.includes(m.id) ? "Queued" : "Queue experiment"}</Button></div>
     </div>)}</div>
     <p className="text-xs text-muted-foreground">Format sizes sum repository files of that format, including possible alternative quantizations. They are not RAM or VRAM measurements. Unknown fields require checking the model card.</p>
   </div>
