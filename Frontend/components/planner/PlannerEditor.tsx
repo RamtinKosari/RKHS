@@ -6,19 +6,21 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { localStamp, plannerApi, type PlannerItem, type PlannerLink, type PlannerKind } from "@/lib/planner"
+import { localStamp, plannerApi, priorities, type PlannerItem, type PlannerLink, type PlannerKind, type Priority, type Project } from "@/lib/planner"
 import type { BookItem } from "@/lib/bookshelf-types"
+import PlannerColorPicker from "./PlannerColorPicker"
 
 type Draft = Omit<PlannerItem, "id">
-export default function PlannerEditor({ item, day, zone, books, initialKind = "task", onClose, onSaved }: {
-  item: PlannerItem | null; day: Date; zone: string; books: BookItem[]; initialKind?: PlannerKind; onClose: () => void; onSaved: () => void
+export default function PlannerEditor({ item, day, zone, books, projects, initialProject, initialKind = "task", onClose, onSaved }: {
+  item: PlannerItem | null; day: Date; zone: string; books: BookItem[]; projects: Project[]; initialProject?: string | null; initialKind?: PlannerKind; onClose: () => void; onSaved: () => void
 }) {
   const [draft, setDraft] = useState<Draft>(() => {
     if (item) return { ...item }
     const start = new Date(day)
     start.setHours(9, 0, 0, 0)
     return { title: "", kind: initialKind, start: localStamp(start), end: null, due: null,
-      timezone: zone, recurrence: "none", until: null, reminder: null, status: "todo", description: "", links: [] }
+      timezone: zone, recurrence: "none", until: null, reminder: null, status: "todo", description: "", links: [],
+      priority: "normal", color: null, project_id: initialProject ?? null, rank: 0 }
   })
   const [notePath, setNotePath] = useState("")
   const [error, setError] = useState("")
@@ -61,6 +63,25 @@ export default function PlannerEditor({ item, day, zone, books, initialKind = "t
                 {["none", "daily", "weekly", "monthly", "yearly"].map(v => <SelectItem key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</SelectItem>)}
               </SelectContent></Select>
           </label>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="grid gap-1.5 text-sm">Priority
+            <Select value={draft.priority ?? "normal"} onValueChange={v => patch({ priority: v as Priority })}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>
+                {priorities.map(p => <SelectItem key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</SelectItem>)}
+              </SelectContent></Select>
+          </label>
+          <label className="grid gap-1.5 text-sm">Project
+            <Select value={draft.project_id ?? "none"} onValueChange={v => patch({ project_id: v === "none" ? null : v })}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>
+                <SelectItem value="none">No project</SelectItem>
+                {projects.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+              </SelectContent></Select>
+          </label>
+        </div>
+        <div className="grid gap-2 text-sm"><span>Color</span>
+          <PlannerColorPicker value={draft.color ?? null} onChange={color => patch({ color })} allowAuto />
+          <span className="text-xs text-muted-foreground">Auto uses the project color or item type.</span>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="grid gap-1.5 text-sm">Start<Input type="datetime-local" required value={draft.start} onChange={e => patch({ start: e.target.value })} /></label>

@@ -3,37 +3,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { Bell, BookOpen, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Columns3, FileText, GraduationCap, ListChecks, Play, Plus, Square, Timer, Trash2 } from "lucide-react"
+import { Bell, BookOpen, CalendarDays, Check, CheckSquare, ChevronLeft, ChevronRight, Clock, Columns3, FileText, FolderKanban, GraduationCap, ListChecks, Play, Plus, Square, Timer, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import type { BookItem } from "@/lib/bookshelf-types"
-import { addDays, dayKey, duration, localStamp, midnight, plannerApi, weekStart, type Entry, type PlannerKind, type PlannerItem, type PlannerLink, type PlannerStatus, type Session } from "@/lib/planner"
+import { addDays, compareTasks, dayKey, duration, localStamp, midnight, plannerApi, weekStart, type Entry, type PlannerKind, type PlannerItem, type PlannerLink, type PlannerStatus, type Priority, type Project, type Session } from "@/lib/planner"
 import PlannerEditor from "./planner/PlannerEditor"
 import PlannerStats from "./planner/PlannerStats"
 import PlannerSkeleton from "./planner/PlannerSkeleton"
+import PlannerProjects from "./planner/PlannerProjects"
 
 const subscribeToBrowser = () => () => {}
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 const browserPermission = () => "Notification" in window ? Notification.permission : "unsupported"
 
-type View = "day" | "week" | "month" | "board" | "study" | "stats"
+type View = "day" | "week" | "month" | "board" | "projects" | "study" | "stats"
 const columns: { id: PlannerStatus; label: string }[] = [
   { id: "todo", label: "To do" }, { id: "doing", label: "In progress" }, { id: "done", label: "Done" },
 ]
 const views: { id: View; label: string; icon: typeof CalendarDays }[] = [
   { id: "day", label: "Day", icon: CalendarDays }, { id: "week", label: "Week", icon: CalendarDays },
   { id: "month", label: "Month", icon: CalendarDays }, { id: "board", label: "Board", icon: Columns3 },
+  { id: "projects", label: "Projects", icon: FolderKanban },
   { id: "study", label: "Study", icon: GraduationCap }, { id: "stats", label: "Stats", icon: ListChecks },
 ]
-const color = { task: "border-l-blue-500 bg-blue-500/10", event: "border-l-violet-500 bg-violet-500/10", study: "border-l-emerald-500 bg-emerald-500/10" }
+const kindColor = { task: "#6366f1", event: "#9333ea", study: "#16a34a" }
 function rangeFor(date: Date, view: View) {
   if (view === "day") return [midnight(date), midnight(date)]
   if (view === "month") {
     const first = weekStart(new Date(date.getFullYear(), date.getMonth(), 1))
-    return [first, addDays(first, 41)]
+    return [first, addDays(weekStart(new Date(date.getFullYear(), date.getMonth() + 1, 0)), 6)]
   }
   const first = weekStart(date)
   return [first, addDays(first, 6)]
@@ -84,13 +86,16 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
   const [date, setDate] = useState(() => new Date())
   const zone = useSyncExternalStore(subscribeToBrowser, browserZone, () => "UTC")
   const [items, setItems] = useState<PlannerItem[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [moving, setMoving] = useState(false)
+  const [expandedDay, setExpandedDay] = useState<Date | null>(null)
   const [entries, setEntries] = useState<Entry[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [books, setBooks] = useState<BookItem[]>([])
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState("")
   const [loadedKey, setLoadedKey] = useState("")
-  const [editor, setEditor] = useState<{ item: PlannerItem | null; day: Date; kind?: PlannerKind } | null>(null)
+  const [editor, setEditor] = useState<{ item: PlannerItem | null; day: Date; kind?: PlannerKind; project?: string | null } | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [timerLabel, setTimerLabel] = useState("")
   const [manualOpen, setManualOpen] = useState(false)
@@ -122,10 +127,10 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
     let alive = true
     const query = new URLSearchParams({ start: firstKey, end: lastKey, timezone: zone })
     Promise.all([
-      plannerApi<{ items: PlannerItem[]; entries: Entry[] }>(`/calendar?${query}`),
+      plannerApi<{ items: PlannerItem[]; entries: Entry[]; projects: Project[] }>(`/calendar?${query}`),
       plannerApi<{ sessions: Session[] }>("/sessions"),
     ]).then(([calendar, timers]) => {
-      if (alive) { setItems(calendar.items); setEntries(calendar.entries); setSessions(timers.sessions); setError("") }
+      if (alive) { setItems(calendar.items); setEntries(calendar.entries); setProjects(calendar.projects || []); setSessions(timers.sessions); setError("") }
     }).catch((err: unknown) => { if (alive) setError(err instanceof Error ? err.message : "Could not load planner") })
       .finally(() => { if (alive) setLoadedKey(requestKey) })
     return () => { alive = false }
@@ -158,19 +163,57 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
     } catch (err) { setError(err instanceof Error ? err.message : "Could not open note") }
     finally { setNoteLoading(false) }
   }
-  const edit = (item: PlannerItem) => setEditor({ item, day: date })
+  const edit = (item: PlannerItem) => { setExpandedDay(null); setEditor({ item, day: date }) }
   const create = (day = date, kind: PlannerKind = "task") => setEditor({ item: null, day, kind })
-  const card = (entry: Entry, compact = false) => <div key={entry.item.id + entry.key} className={cn("rounded-lg border border-border border-l-4 p-2 text-sm", color[entry.item.kind], entry.status === "done" && "opacity-65")}>
-    <button className="block w-full text-left font-medium hover:underline" onClick={() => edit(entry.item)}>{entry.item.title}</button>
-    <div className="mt-1 text-xs text-muted-foreground">{timeLabel(entry.start)}{entry.due ? ` · Due ${new Date(entry.due).toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${timeLabel(entry.due)}` : ""}</div>
-    {!compact && <div className="mt-2 flex flex-wrap items-center gap-1">
+  function itemColor(item: PlannerItem) {
+    return item.color || projects.find(p => p.id === item.project_id)?.color || kindColor[item.kind]
+  }
+  function dayEntries(day: Date) {
+    return entries.filter(e => onDay(e, day)).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime() ||
+      compareTasks(a.item, b.item))
+  }
+  async function moveTask(id: string, priority: Priority, before?: string) {
+    if (moving) return
+    const ids = items.filter(i => i.kind === "task" && i.priority === priority && i.id !== id).sort(compareTasks).map(i => i.id)
+    const index = before ? ids.indexOf(before) : -1
+    ids.splice(index < 0 ? ids.length : index, 0, id)
+    setMoving(true); setError("")
+    try { await plannerApi("/tasks/reorder", "POST", { priority, ids, moved: id }); refresh() }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not reorder tasks"); refresh() }
+    finally { setMoving(false) }
+  }
+  const chip = (entry: Entry) => <div key={entry.item.id + entry.key}
+    className={cn("group flex h-7 w-full min-w-0 items-center gap-1 rounded-md border-l-2 px-1.5 text-xs",
+      entry.status === "done" && "opacity-60")} style={{ borderColor: itemColor(entry.item), backgroundColor: `color-mix(in srgb, ${itemColor(entry.item)} 12%, transparent)` }}>
+    <button className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:underline" onClick={() => edit(entry.item)}
+      title={`${entry.item.title} · ${timeLabel(entry.start)}`}>
+      <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{new Date(entry.start).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+      <span className={cn("min-w-0 truncate font-medium", entry.status === "done" && "line-through")}>{entry.item.title}</span>
+    </button>
+    {entry.item.kind === "task" && <button className={cn("shrink-0 rounded p-0.5 opacity-100 focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
+      entry.status === "done" && "opacity-100 text-emerald-500 sm:opacity-100")} aria-label={`${entry.status === "done" ? "Reopen" : "Complete"} ${entry.item.title}`}
+      onClick={() => status(entry, entry.status === "done" ? "todo" : "done")}><Check className="size-3.5" /></button>}
+  </div>
+  const card = (entry: Entry) => <div key={entry.item.id + entry.key} style={{ borderLeftColor: itemColor(entry.item) }}
+    className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-l-4 bg-card px-2 py-1.5 text-sm", entry.status === "done" && "opacity-65")}>
+    <button className="min-w-24 flex-1 text-left font-medium hover:underline" onClick={() => edit(entry.item)}>{entry.item.title}</button>
+    <div className="text-xs text-muted-foreground">{timeLabel(entry.start)}{entry.due ? ` · Due ${new Date(entry.due).toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${timeLabel(entry.due)}` : ""}</div>
+    <div className="flex flex-wrap items-center gap-1">
       {entry.item.kind === "task" && <Select value={entry.status} onValueChange={v => status(entry, v as PlannerStatus)}>
         <SelectTrigger size="sm"><SelectValue /></SelectTrigger><SelectContent>{columns.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
       </Select>}
       {entry.item.kind !== "event" && !active && <Button variant="ghost" size="icon-sm" aria-label="Start timer" onClick={() => startTimer(entry.item.title, entry.item.kind === "study" ? "study" : "task", entry.item.id)}><Play /></Button>}
       {entry.item.links.map(l => <Button key={l.type + l.id} variant="ghost" size="xs" onClick={() => void openLink(l)}>{l.type === "book" ? <BookOpen /> : <FileText />}<span className="max-w-24 truncate">{l.label}</span></Button>)}
-    </div>}
+    </div>
   </div>
+  function calendarCell(d: Date, limit: number) {
+    const list = dayEntries(d)
+    return <div className="space-y-1">
+      {list.slice(0, limit).map(chip)}
+      {list.length > limit && <button className="rounded px-1.5 py-0.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+        onClick={() => setExpandedDay(d)}>+ {list.length - limit} more</button>}
+    </div>
+  }
   const showBoard = () => {
     const tasks = items.filter(i => i.kind === "task" && i.recurrence === "none").map(item => ({
       item, key: item.start, status: item.status,
@@ -187,10 +230,10 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
         } catch { /* Ignore unrelated drops. */ }
       }} className="min-h-48 rounded-xl border bg-muted/35 p-3">
       <h3 className="mb-3 flex items-center gap-2 font-semibold"><span className={cn("size-2 rounded-full", col.id === "todo" ? "bg-zinc-400" : col.id === "doing" ? "bg-blue-500" : "bg-emerald-500")} />{col.label}<span className="text-xs text-muted-foreground">{all.filter(t => t.status === col.id).length}</span></h3>
-      <div className="space-y-2">{all.filter(t => t.status === col.id).map(t => <div key={t.item.id + t.key} draggable onDragStart={e => e.dataTransfer.setData("application/json", JSON.stringify({ id: t.item.id, key: t.key }))}
-        className="rounded-lg border bg-card p-3">
+      <div className="space-y-1.5">{all.filter(t => t.status === col.id).sort((a, b) => compareTasks(a.item, b.item)).map(t => <div key={t.item.id + t.key} draggable onDragStart={e => e.dataTransfer.setData("application/json", JSON.stringify({ id: t.item.id, key: t.key }))}
+        style={{ borderLeftColor: itemColor(t.item) }} className="rounded-lg border border-l-4 bg-card p-2">
         <button className="text-left font-medium hover:underline" onClick={() => edit(t.item)}>{t.item.title}</button>
-        <p className="my-1 text-xs text-muted-foreground">{new Date(t.key).toLocaleDateString()}{t.item.recurrence !== "none" ? " · Repeating" : ""}</p>
+        <p className="my-1 text-xs text-muted-foreground">{new Date(t.key).toLocaleDateString()} · <span className="capitalize">{t.item.priority}</span>{projects.find(p => p.id === t.item.project_id) ? ` · ${projects.find(p => p.id === t.item.project_id)?.name}` : ""}</p>
         <Select value={t.status} onValueChange={v => void action(() => plannerApi(`/items/${t.item.id}/status`, "POST", { key: t.key, status: v }))}>
           <SelectTrigger size="sm"><SelectValue /></SelectTrigger><SelectContent>{columns.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
         </Select>
@@ -234,21 +277,24 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
             <button className="text-left text-sm font-medium" onClick={() => { setDate(d); switchView("day") }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</button>
             <Button variant="ghost" size="icon-sm" aria-label={`Add item on ${dayKey(d)}`} onClick={() => create(d)}><Plus /></Button>
           </div>
-          <div className="space-y-2 p-2">{entries.filter(e => onDay(e, d)).map(e => card(e))}</div>
+          <div className="p-2">{view === "week" ? calendarCell(d, 5) : <div className="space-y-1.5">{dayEntries(d).map(card)}</div>}</div>
         </div>)}
       </div>
     </div>}
     {view === "month" && <div className="overflow-x-auto rounded-xl border">
       <div className="grid min-w-[700px] grid-cols-7">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => <div key={d} className="border-b bg-muted/40 p-2 text-center text-xs font-medium">{d}</div>)}
-        {days.map(d => <div key={dayKey(d)} className={cn("min-h-28 space-y-1 border-r border-b p-1.5", d.getMonth() !== date.getMonth() && "bg-muted/30 text-muted-foreground")}>
+        {days.map(d => <div key={dayKey(d)} className={cn("min-h-36 space-y-1 border-r border-b p-1.5", d.getMonth() !== date.getMonth() && "bg-muted/30 text-muted-foreground")}>
           <div className="flex items-center justify-between"><button className={cn("size-6 rounded-full text-xs", dayKey(d) === dayKey(new Date()) && "bg-primary text-primary-foreground")} onClick={() => { setDate(d); switchView("day") }}>{d.getDate()}</button>
             <Button variant="ghost" size="icon-xs" aria-label={`Add item on ${dayKey(d)}`} onClick={() => create(d)}><Plus /></Button></div>
-          {entries.filter(e => onDay(e, d)).map(e => card(e, true))}
+          {calendarCell(d, 3)}
         </div>)}
       </div>
     </div>}
     {view === "board" && showBoard()}
+    {view === "projects" && <PlannerProjects projects={projects} items={items} busy={moving} onRefresh={refresh} onEdit={edit}
+      onCreate={project => setEditor({ item: null, day: date, kind: "task", project })}
+      onMove={(id, priority, before) => void moveTask(id, priority, before)} />}
     {view === "study" && <div className="grid gap-4 lg:grid-cols-2">
       <div className="space-y-3 rounded-xl border bg-card p-4">
         <h3 className="flex items-center gap-2 font-semibold"><GraduationCap className="size-5" /> Study schedule</h3>
@@ -275,8 +321,15 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
     </div>}
     {view === "stats" && <PlannerStats sessions={sessions} items={items} now={now} />}
     </div>}
-    {editor && <PlannerEditor key={editor.item?.id ?? dayKey(editor.day)} item={editor.item} day={editor.day} zone={zone} books={books} initialKind={editor.kind}
+    {editor && <PlannerEditor key={editor.item?.id ?? dayKey(editor.day)} item={editor.item} day={editor.day} zone={zone} books={books} projects={projects}
+      initialProject={editor.project} initialKind={editor.kind}
       onClose={() => setEditor(null)} onSaved={() => { setEditor(null); refresh() }} />}
+    <Dialog open={!!expandedDay} onOpenChange={o => { if (!o) setExpandedDay(null) }}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader><DialogTitle>{expandedDay?.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</DialogTitle>
+        <DialogDescription>All items for this day</DialogDescription></DialogHeader>
+      {expandedDay && <><div className="space-y-1.5">{dayEntries(expandedDay).map(card)}</div>
+        <Button variant="outline" onClick={() => { create(expandedDay); setExpandedDay(null) }}><Plus /> Add item</Button></>}
+    </DialogContent></Dialog>
     {manualOpen && <ManualLog onClose={() => setManualOpen(false)} onSave={async data => {
       await plannerApi("/sessions/manual", "POST", data); setManualOpen(false); refresh()
     }} />}

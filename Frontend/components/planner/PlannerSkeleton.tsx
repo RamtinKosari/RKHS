@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 
-type View = "day" | "week" | "month" | "board" | "study" | "stats"
+type View = "day" | "week" | "month" | "board" | "projects" | "study" | "stats"
 
 function Bone({ className }: { className?: string }) {
   return <div className={cn("planner-skeleton-bone rounded-md", className)} />
@@ -36,6 +36,10 @@ export default function PlannerSkeleton({ view }: { view: View }) {
         {Array.from({ length: 3 }, (_, i) => <div key={i} className="min-h-48 space-y-3 rounded-xl border bg-muted/35 p-3">
           <Bone className="h-4 w-24" /><CardBone /><CardBone />
         </div>)}
+      </div>}
+      {view === "projects" && <div className="grid gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
+        <div className="space-y-3 rounded-xl border p-3"><Bone className="h-4 w-24" /><CardBone /><CardBone /></div>
+        <div className="space-y-3"><CardBone /><CardBone /><CardBone /></div>
       </div>}
       {view === "study" && <div className="grid gap-4 lg:grid-cols-2">
         {Array.from({ length: 2 }, (_, i) => <div key={i} className="space-y-4 rounded-xl border p-4">

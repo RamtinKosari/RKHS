@@ -1,5 +1,14 @@
 export type PlannerKind = "task" | "event" | "study"
 export type PlannerStatus = "todo" | "doing" | "done"
+export type Priority = "urgent" | "high" | "normal" | "low"
+export type Project = { id: string; name: string; color: string; description: string }
+export const priorities: Priority[] = ["urgent", "high", "normal", "low"]
+export const plannerColors = [
+  { name: "Indigo", value: "#6366f1" }, { name: "Blue", value: "#3b82f6" },
+  { name: "Cyan", value: "#0891b2" }, { name: "Green", value: "#16a34a" },
+  { name: "Amber", value: "#d97706" }, { name: "Orange", value: "#ea580c" },
+  { name: "Rose", value: "#e11d48" }, { name: "Purple", value: "#9333ea" },
+]
 export type PlannerLink = { type: "book" | "note"; id: string; label: string }
 export type PlannerItem = {
   id: string
@@ -15,9 +24,18 @@ export type PlannerItem = {
   status: PlannerStatus
   description: string
   links: PlannerLink[]
+  priority: Priority
+  color: string | null
+  project_id: string | null
+  rank: number
 }
 export type Entry = { key: string; start: string; end: string | null; due: string | null; item: PlannerItem; status: PlannerStatus }
 export type Session = { id: string; item_id: string | null; label: string; kind: "task" | "study" | "other"; started: number; stopped: number | null }
+
+export function compareTasks(a: PlannerItem, b: PlannerItem) {
+  return priorities.indexOf(a.priority) - priorities.indexOf(b.priority) ||
+    a.rank - b.rank || a.start.localeCompare(b.start) || a.id.localeCompare(b.id)
+}
 
 export function dayKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
