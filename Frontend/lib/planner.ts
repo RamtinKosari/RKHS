@@ -41,11 +41,23 @@ export function duration(seconds: number) {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`
 }
 export async function plannerApi<T>(path: string, method = "GET", data?: unknown): Promise<T> {
-  const response = await fetch(`/api/planner${path}`, {
-    method, cache: "no-store",
-    ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
-  })
-  const body = await response.json()
+  let response: Response
+  try {
+    response = await fetch(`/api/planner${path}`, {
+      method, cache: "no-store",
+      ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+    })
+  } catch {
+    throw new Error("Cannot reach RKHS. Check that the frontend and backend are running.")
+  }
+  let body: { error?: string } & Record<string, unknown>
+  try {
+    const parsed: unknown = await response.json()
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error()
+    body = parsed as typeof body
+  } catch {
+    throw new Error(`The Planner backend returned an invalid response (HTTP ${response.status}). Check that the RKHS backend is running on port 5000 and try again.`)
+  }
   if (!response.ok) throw new Error(body.error || `Planner request failed (${response.status})`)
   return body as T
 }

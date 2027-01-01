@@ -187,7 +187,9 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
     <div className="flex flex-wrap gap-1 rounded-xl border bg-muted/40 p-1">
       {views.map(v => <Button key={v.id} variant={view === v.id ? "secondary" : "ghost"} onClick={() => setView(v.id)}><v.icon />{v.label}</Button>)}
     </div>
-    {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+    {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+      <span>{error}</span><Button variant="outline" size="sm" onClick={refresh}>Retry</Button>
+    </div>}
     {active && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
       <Timer className="size-5 text-emerald-500" /><span className="flex-1 font-medium">{active.label}</span>
       <span className="font-mono tabular-nums">{timerDuration((now / 1000) - active.started)}</span>
