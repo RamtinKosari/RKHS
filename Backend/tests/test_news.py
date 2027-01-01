@@ -276,6 +276,28 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(notes), 2)
         self.assertTrue(all(n["sound"] == "bell" for n in notes))
 
+    def test_workflow_notification_template_and_sound_override(self):
+        workflow = dict(name="News", trigger="news.article.matched", enabled=True,
+                        actions=[dict(type="notification.inbox", sound="digital",
+                                      message="[RKHS] (Checkout) : {title}\n{summary}\nSource: {source}")])
+        result = self.client.post("/api/automation/workflows", json=workflow)
+        self.assertEqual(result.status_code, 201, result.json)
+        self.assertEqual(result.json["workflow"]["actions"][0]["sound"], "digital")
+        bad = dict(workflow, actions=[dict(type="notification.inbox", message="{title}", sound="bad")])
+        self.assertEqual(self.client.post("/api/automation/workflows", json=bad).status_code, 400)
+        payload = dict(title="TinyASR", summary="Runs locally. Supports streaming.", source="Publisher",
+                       category="Speech", sound="bell", url="https://example.org/news")
+        self.automation.action(result.json["workflow"]["actions"][0],
+                               {"trigger": "news.article.matched", "payload": payload}, "override")
+        note = self.client.get("/api/automation/notifications").json["notifications"][0]
+        self.assertEqual(note["sound"], "digital")
+        self.assertEqual(note["message"], "[RKHS] (Checkout) : TinyASR\nRuns locally.\nSupports streaming.\nSource: Publisher")
+        self.assertEqual(note["url"], payload["url"])
+        self.automation.action({"type": "notification.inbox", "message": "{title}", "sound": "topic"},
+                               {"trigger": "news.article.matched", "payload": payload}, "inherit")
+        notes = self.client.get("/api/automation/notifications").json["notifications"]
+        self.assertTrue(any(n["sound"] == "bell" for n in notes))
+
     def test_topics_opml_and_automation(self):
         _, article = self.ingest()
         topic = dict(name="Research", color="#123456", keywords=["TinyASR"], exclude=[], enabled=True, alert=True)

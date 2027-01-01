@@ -195,7 +195,7 @@ class Automation:
             db.put("runs", key, run)
 
     def notify(self, key, message, *, sound="chime", topic="", url=""):
-        if not message.startswith("[RKHS] (Checkout) :"):
+        if not message.startswith("[RKHS]"):
             message = "[RKHS] (Checkout) : " + message
         if sound not in ("chime", "bell", "pulse", "digital", "silent"):
             sound = "chime"
@@ -204,7 +204,7 @@ class Automation:
                 db.put("notifications", key, dict(message=message, created=time.time(), read=False,
                                                    sound=sound, topic=topic, url=public_notice_url(url)))
 
-    def notify_news(self, key, payload, heading=None, includes_excerpt=False):
+    def notify_news(self, key, payload, heading=None, includes_excerpt=False, sound=None):
         title = str(payload.get("title") or "News update")
         topic = str(payload.get("category") or "")
         source = str(payload.get("source") or "")
@@ -216,7 +216,7 @@ class Automation:
             parts.append("Topic: " + topic)
         if source:
             parts.append("Source: " + source)
-        self.notify(key, "\n".join(parts), sound=payload.get("sound", "chime"), topic=topic, url=payload.get("url"))
+        self.notify(key, "\n".join(parts), sound=sound or payload.get("sound", "chime"), topic=topic, url=payload.get("url"))
 
     def action(self, action, event, run_key):
         kind = action["type"]
@@ -303,13 +303,17 @@ class Automation:
             values = dict(title=payload.get("title") or event["trigger"], category=payload.get("category") or "",
                           kind=payload.get("kind") or "", summary=news_excerpt(payload.get("summary")),
                           source=payload.get("source") or "", url=public_notice_url(payload.get("url")))
-            message = template
-            for field, value in values.items():
-                message = message.replace("{" + field + "}", str(value))
+            message = re.sub(r"\{(title|category|kind|summary|source|url)\}", lambda m: str(values[m.group(1)]), template)
+            sound = action.get("sound", "topic")
+            override = None if sound == "topic" else sound
             if event["trigger"] == "news.article.matched":
-                self.notify_news(token, payload, message[:500], "{summary}" in template)
+                if "{summary}" in template:
+                    self.notify(token, message[:2500], sound=override or payload.get("sound", "chime"),
+                                topic=str(payload.get("category") or ""), url=payload.get("url"))
+                else:
+                    self.notify_news(token, payload, message[:500], sound=override)
             else:
-                self.notify(token, message[:500])
+                self.notify(token, message[:500], sound=override or "chime")
             return "Added inbox notification"
         if kind == "finance.budget_alert":
             if payload.get("kind") != "expense":
@@ -406,6 +410,10 @@ def make_blueprint(service):
                 if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
                     raise ValueError("Invalid notification message")
                 item["message"] = message.strip()
+                sound = a.get("sound", "topic")
+                if sound not in ("topic", "chime", "bell", "pulse", "digital", "silent"):
+                    raise ValueError("Invalid notification sound")
+                item["sound"] = sound
             if a["type"] == "news.digest" and trigger not in SCHEDULES:
                 raise ValueError("News digests require a scheduled trigger")
             if a["type"] == "creative.snapshot" and trigger != "creative.document.saved":
