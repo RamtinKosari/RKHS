@@ -117,3 +117,7 @@ Open **Trends** to compare enabled topics across the latest 7 or 30 UTC calendar
 ## Experiment Queue
 
 Queue a model from Model Explorer or create an experiment in **Experiment Queue**. Record a source URL, hardware, notes and results. Move experiments between queued, testing, paused and completed. Adding the same source URL again returns the existing experiment. The queue records your work and does not run models.
+
+## Research Collections
+
+Research Collections group News articles, Hugging Face models, experiments and external links by project. Use **Add to collection** in the reader, Model Explorer or Experiment Queue. Create, rename and delete collections in Research Collections. Removing a collection leaves the original items intact. Item titles and source links are saved as snapshots. Articles in collections are protected from automatic retention pruning. The existing article-only Collections view remains available.

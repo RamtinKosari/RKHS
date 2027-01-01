@@ -32,6 +32,7 @@ if __package__:
     from .news_network import register_network
     from .news_trends import register_trends
     from .news_experiments import register_experiments
+    from .news_collections import register_collections
 else:
     from utilities_developer import PinnedConnection
     from news_radar import register_radar, refresh_due_watches
@@ -39,6 +40,7 @@ else:
     from news_network import register_network
     from news_trends import register_trends
     from news_experiments import register_experiments
+    from news_collections import register_collections
 
 log = logging.getLogger(__name__)
 MAX_RESPONSE = 4 * 1024 * 1024
@@ -763,6 +765,9 @@ class News:
             if days:
                 from_radar = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_watches'").fetchone()
                 protected = " AND id NOT IN (SELECT article_id FROM research_watches)" if from_radar else ""
+                from_collections = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_collection_items'").fetchone()
+                if from_collections:
+                    protected += " AND id NOT IN (SELECT ref FROM research_collection_items WHERE kind='article')"
                 db.execute("""DELETE FROM articles WHERE added < ? AND saved=0 AND favorite=0 AND note=''
                            AND highlights='[]' AND body='' AND id NOT IN (SELECT article_id FROM collection_items)
                            AND id NOT IN (SELECT article_id FROM reading)""" + protected, (time.time() - days * 86400,))
@@ -1358,6 +1363,7 @@ def make_blueprint(news):
         news.wake.set()
         return jsonify(imported=count)
 
+    register_collections(bp, news, canonical_url, text_field)
     register_experiments(bp, news, canonical_url, text_field)
     register_trends(bp, news)
     register_network(bp, news, public_fetch)

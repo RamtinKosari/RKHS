@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { Cpu, ExternalLink, FlaskConical, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import ResearchCollectionPicker from "./ResearchCollectionPicker"
 import { studioApi } from "@/lib/studio-api"
 
 type Metadata = { task?: string; license?: string; gated?: boolean | string; downloads?: number; likes?: number; parameters?: number | null; formats?: Record<string, { files: number; bytes: number; complete: boolean }>; languages?: string[] | string }
@@ -77,7 +78,8 @@ export default function ModelExplorer() {
       {m.fetched ? details(m) : <p className="text-sm text-muted-foreground">{m.summary}</p>}
       <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!!busy} onClick={() => void refresh(m.id)}><RefreshCw className="size-3" /> Refresh metadata</Button>
         <Button size="sm" variant={selected.some(x => x.id === m.id) ? "secondary" : "ghost"} disabled={selected.length >= 3 && !selected.some(x => x.id === m.id)} onClick={() => toggle(m)}>{selected.some(x => x.id === m.id) ? "Selected" : "Compare"}</Button>
-        <Button size="sm" variant="outline" disabled={queued.includes(m.id)} onClick={() => void queue(m.id)}><FlaskConical className="size-3" />{queued.includes(m.id) ? "Queued" : "Queue experiment"}</Button></div>
+        <Button size="sm" variant="outline" disabled={queued.includes(m.id)} onClick={() => void queue(m.id)}><FlaskConical className="size-3" />{queued.includes(m.id) ? "Queued" : "Queue experiment"}</Button>
+        <ResearchCollectionPicker kind="model" reference={m.id} /></div>
     </div>)}</div>
     <p className="text-xs text-muted-foreground">Format sizes sum repository files of that format, including possible alternative quantizations. They are not RAM or VRAM measurements. Unknown fields require checking the model card.</p>
   </div>

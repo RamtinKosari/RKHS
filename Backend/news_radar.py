@@ -28,7 +28,10 @@ def normalized_title(value):
 
 
 def openalex_get(path, params, fetch):
-    data, _, _, _ = fetch("https://api.openalex.org/" + path + "?" + urlencode(params))
+    try:
+        data, _, _, _ = fetch("https://api.openalex.org/" + path + "?" + urlencode(params))
+    except OSError as exc:
+        raise ValueError("OpenAlex is unavailable. Try again later.") from exc
     result = json.loads(data)
     if not isinstance(result, dict):
         raise ValueError("Invalid OpenAlex response.")

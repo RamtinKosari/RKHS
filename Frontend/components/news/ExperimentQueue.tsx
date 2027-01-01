@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import ResearchCollectionPicker from "./ResearchCollectionPicker"
 import { studioApi } from "@/lib/studio-api"
 
 type Status = "queued" | "testing" | "completed" | "paused"
@@ -53,7 +54,7 @@ export default function ExperimentQueue() {
       {i.hardware && <p className="text-sm text-muted-foreground">Hardware · {i.hardware}</p>}
       {i.notes && <p className="whitespace-pre-wrap text-sm">{i.notes}</p>}
       {i.results && <p className="whitespace-pre-wrap text-sm">Results · {i.results}</p>}
-      <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => { setError(""); setEdit(i) }}>Edit</Button>
+      <div className="flex flex-wrap gap-2"><ResearchCollectionPicker kind="experiment" reference={String(i.id)} /><Button size="sm" variant="outline" onClick={() => { setError(""); setEdit(i) }}>Edit</Button>
         <Button size="icon-sm" variant="ghost" aria-label="Delete experiment" onClick={() => void remove(i.id)}><Trash2 className="size-4" /></Button></div>
     </div>)}
     <Dialog open={!!edit} onOpenChange={v => { if (!v && !busy) setEdit(null) }}><DialogContent className="max-h-[90dvh] overflow-y-auto">
