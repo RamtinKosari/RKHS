@@ -1,6 +1,8 @@
 """Local news subscriptions, reading library and topic matching."""
 import contextlib
 import hashlib
+import http.client
+import ssl
 import ipaddress
 import json
 import logging
@@ -16,6 +18,7 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.request import getproxies, proxy_bypass
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Blueprint, Response, jsonify, request
@@ -38,17 +41,17 @@ FEEDS = [
     ("Minecraft", "https://www.minecraft.net/en-us/feeds/community-content/rss", "rss"),
 ]
 TOPICS = [
-    ("Language models", "#6366f1", ["language model", "large language", "LLM", "transformer", "generative AI"]),
+    ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
     ("Small & local models", "#0ea5e9", ["small language model", "small language models", "SLM", "quantization", "quantisation", "on-device", "edge AI", "low-resource", "GGUF", "distillation", "efficient language"]),
     ("Speech · STT & TTS", "#14b8a6", ["speech recognition", "speech synthesis", "text-to-speech", "speech-to-text", "ASR", "STT", "TTS", "TinyASR", "voice activity", "VAD"]),
-    ("Astrophysics", "#a855f7", ["astrophysics", "cosmology", "black hole", "exoplanet", "neutron star", "galaxy", "gravitational wave", "dark matter"]),
+    ("Astrophysics", "#a855f7", ["astrophysics", "cosmology", "black hole", "black holes", "exoplanet", "exoplanets", "neutron star", "neutron stars", "galaxy", "galaxies", "gravitational wave", "gravitational waves", "dark matter"]),
     ("Space & SpaceX", "#f59e0b", ["SpaceX", "Starship", "Falcon 9", "NASA", "space exploration", "spaceflight", "lunar", "Mars mission", "rocket launch"]),
     ("Minecraft", "#22c55e", ["Minecraft", "Mojang", "Minecraft snapshot", "Fabric mod", "NeoForge"]),
 ]
 
 
 def canonical_url(value):
-    if not isinstance(value, str) or len(value) > 2048:
+    if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 32 for c in value):
         raise ValueError("Enter a valid public HTTP or HTTPS URL.")
     try:
         p = urlsplit(value.strip())
@@ -56,6 +59,14 @@ def canonical_url(value):
         if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username or p.password or port not in (None, 80, 443):
             raise ValueError()
         host = p.hostname.encode("idna").decode("ascii").lower()
+        if host == "localhost" or host.endswith(".localhost"):
+            raise ValueError()
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            address = None
+        if address and (not address.is_global or address.is_multicast):
+            raise ValueError()
         if ":" in host:
             host = "[" + host + "]"
         if port and port != (443 if p.scheme.lower() == "https" else 80):
@@ -63,6 +74,27 @@ def canonical_url(value):
         return urlunsplit((p.scheme.lower(), host, p.path or "/", p.query, ""))
     except (ValueError, UnicodeError):
         raise ValueError("Enter a valid public HTTP or HTTPS URL.") from None
+
+
+class NewsConnection(PinnedConnection):
+    """Use a configured HTTP CONNECT proxy while keeping the destination IP pinned."""
+    def connect(self):
+        proxies = getproxies()
+        proxy = proxies.get("https" if self.secure else "http")
+        if not proxy or proxy_bypass(self.host):
+            return super().connect()
+        p = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+        if p.scheme != "http" or not p.hostname or p.username or p.password:
+            raise ValueError("News requires an HTTP CONNECT proxy without credentials.")
+        tunnel = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=self.timeout)
+        tunnel.set_tunnel(self.address, self.port)
+        try:
+            tunnel.connect()
+            self.sock, tunnel.sock = tunnel.sock, None
+            if self.secure:
+                self.sock = ssl.create_default_context().wrap_socket(self.sock, server_hostname=self.host)
+        finally:
+            tunnel.close()
 
 
 def public_fetch(url):
@@ -80,7 +112,7 @@ def public_fetch(url):
                 ip = ip.ipv4_mapped
             if not ip.is_global or ip.is_multicast:
                 raise ValueError("Only public internet addresses are allowed.")
-        conn = PinnedConnection(p.hostname, port, addresses[0], p.scheme == "https")
+        conn = NewsConnection(p.hostname, port, addresses[0], p.scheme == "https")
         try:
             conn.request("GET", (p.path or "/") + ("?" + p.query if p.query else ""),
                          headers={"User-Agent": "RKHS-News/1.0", "Accept-Encoding": "identity",
@@ -146,7 +178,18 @@ def date_stamp(value):
 
 
 def safe_xml(data):
-    if b"\x00" in data or re.search(br"<!\s*(DOCTYPE|ENTITY)", data, re.I):
+    # Some publishers, including Minecraft, serve UTF-16 RSS.
+    if b"\x00" in data:
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            data = data.decode("utf-16")
+        elif data.startswith(b"<\x00"):
+            data = data.decode("utf-16-le")
+        elif data.startswith(b"\x00<"):
+            data = data.decode("utf-16-be")
+        else:
+            raise ValueError("Unsupported XML encoding.")
+    pattern = r"<!\s*(DOCTYPE|ENTITY)" if isinstance(data, str) else br"<!\s*(DOCTYPE|ENTITY)"
+    if re.search(pattern, data, re.I):
         raise ValueError("XML declarations with entities are not supported.")
     return ET.fromstring(data)
 
@@ -164,7 +207,7 @@ def parse_feed(data, kind, base):
         for row in rows[:500]:
             paper = row.get("paper") or {}
             ident = paper.get("id")
-            if not ident:
+            if not isinstance(ident, str) or not re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-zA-Z.-]+/\d{7})", ident):
                 continue
             result.append(dict(title=plain(row.get("title") or paper.get("title")),
                                url="https://huggingface.co/papers/" + str(ident),
@@ -515,6 +558,8 @@ def make_blueprint(news):
                  "top": "coalesce(a.score,-1) DESC, a.published DESC"}.get(request.args.get("sort", "latest"))
         if not order:
             raise ValueError("Unknown sort.")
+        if request.args.get("sort") == "top":
+            conditions.append("a.score IS NOT NULL")
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with news.connect() as db:
             total = db.execute("SELECT count(*) FROM articles a" + where, args).fetchone()[0]
@@ -552,8 +597,11 @@ def make_blueprint(news):
             row = row_or_404(db, "articles", ident)
             if "highlights" in updates:
                 content = row["body"] or row["summary"]
-                if any(h["end"] > len(content) for h in json.loads(updates["highlights"])):
+                highlights = sorted(json.loads(updates["highlights"]), key=lambda h: h["start"])
+                if any(h["end"] > len(content) for h in highlights):
                     raise ValueError("Highlight extends beyond the article.")
+                if any(a["end"] > b["start"] for a, b in zip(highlights, highlights[1:])):
+                    raise ValueError("Highlights cannot overlap.")
             if updates:
                 db.execute("UPDATE articles SET " + ",".join(k + "=?" for k in updates) + " WHERE id=?", [*updates.values(), ident])
             return jsonify(article=article_json(db, row_or_404(db, "articles", ident), True))

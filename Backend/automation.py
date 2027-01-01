@@ -321,7 +321,10 @@ def make_blueprint(service):
         if type(monthday) is not int or not 1 <= monthday <= 31:
             raise ValueError("Invalid day of month")
         kind_filter, minimum = data.get("kind_filter", ""), data.get("min_cents", 0)
-        if kind_filter and kind_filter not in FILTERS.get(trigger, ()):
+        if trigger == "news.article.matched":
+            if not isinstance(kind_filter, str) or len(kind_filter) > 100:
+                raise ValueError("Invalid news topic filter")
+        elif kind_filter and kind_filter not in FILTERS.get(trigger, ()):
             raise ValueError("Invalid event type filter")
         if type(minimum) is not int or not 0 <= minimum <= 100000000000:
             raise ValueError("Invalid minimum amount")

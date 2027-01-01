@@ -1,0 +1,144 @@
+import json
+import socket
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from flask import Flask
+from Backend.news import News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
+from Backend.automation import Automation, make_blueprint as automation_blueprint
+
+
+def rss(*titles):
+    items = "".join(f"<item><title>{title}</title><link>https://example.org/{i}</link>"
+                    f"<description>Speech recognition research and news for {title}.</description></item>"
+                    for i, title in enumerate(titles))
+    return ("<rss><channel>" + items + "</channel></rss>").encode()
+
+
+class NewsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.events = []
+        self.news = News(self.root / "news.db", self.events.append)
+        app = Flask(__name__)
+        app.register_blueprint(make_blueprint(self.news))
+        self.automation = Automation(lambda: self.root / "storage", self.root / "automation.db")
+        self.automation.news_digest = self.news.digest
+        app.register_blueprint(automation_blueprint(self.automation))
+        self.client = app.test_client()
+        self.base = "/api/news"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def feed(self):
+        r = self.client.post(self.base + "/feeds", json=dict(name="Test", url="https://example.org/feed",
+                                                              kind="rss", enabled=True, interval=60))
+        self.assertEqual(r.status_code, 200, r.json)
+        return r.json["id"]
+
+    def ingest(self):
+        fid = self.feed()
+        with patch("Backend.news.public_fetch", return_value=(rss("TinyASR speech"), "application/rss+xml", "", "https://example.org/feed")):
+            self.assertTrue(self.news.refresh(fid))
+        return fid, self.client.get(self.base + "/articles").json["items"][0]
+
+    def test_formats_and_security(self):
+        xml = '<rss><channel><item><title>Minecraft</title><link>https://example.org/a</link><description>Hi</description></item></channel></rss>'
+        self.assertEqual(parse_feed(xml.encode("utf-16"), "rss", "https://example.org")[0]["title"], "Minecraft")
+        atom = b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Test</title><link href="/a"/><summary>Text</summary></entry></feed>'
+        self.assertEqual(parse_feed(atom, "rss", "https://example.org")[0]["url"], "https://example.org/a")
+        hf = json.dumps([{"paper": {"id": "2612.49350", "upvotes": 42}, "title": "Small models", "summary": "<b>Text</b>"}]).encode()
+        self.assertEqual(parse_feed(hf, "hf_papers", "")[0]["score"], 42)
+        for data in (b'<!DOCTYPE x [<!ENTITY x "bad">]><x>&x;</x>', '<!DOCTYPE x><x/>'.encode("utf-16")):
+            with self.assertRaises(ValueError):
+                safe_xml(data)
+        for url in ("file:///etc/passwd", "https://user@example.org", "http://example.org:8080"):
+            with self.assertRaises(ValueError):
+                canonical_url(url)
+        with patch("Backend.news.socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]):
+            with self.assertRaisesRegex(ValueError, "public"):
+                public_fetch("https://example.org/feed")
+        self.assertTrue(matches("TinyASR speech recognition", ["ASR", "TinyASR"], []))
+        self.assertFalse(matches("TinyASR speech recognition", ["ASR"], []))
+        self.assertFalse(matches("SpaceX launch", ["SpaceX"], ["launch"]))
+
+    def test_ingestion_search_events_and_errors(self):
+        fid, article = self.ingest()
+        self.assertTrue(article["topic_ids"])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.client.get(self.base + "/articles?q=TinyASR").json["total"], 1)
+        self.assertEqual(self.client.get(self.base + "/articles?topic=" + str(article["topic_ids"][0])).json["total"], 1)
+        with patch("Backend.news.public_fetch", return_value=(rss("TinyASR speech", "Speech recognition advances"), "text/xml", "", "https://example.org/feed")):
+            self.news.refresh(fid)
+            self.news.refresh(fid)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0]["category"], "Speech · STT & TTS")
+        with patch("Backend.news.public_fetch", side_effect=ValueError("Unavailable")):
+            self.news.refresh(fid)
+        feed = next(f for f in self.client.get(self.base).json["feeds"] if f["id"] == fid)
+        self.assertEqual(feed["error"], "Unavailable")
+        self.assertEqual(self.client.get(self.base + "/articles?sort=bad").status_code, 400)
+
+    def test_notes_collections_cache_and_statistics(self):
+        _, article = self.ingest()
+        ident = article["id"]
+        path = self.base + "/articles/" + ident
+        highlight = dict(start=0, end=7, color="yellow", comment="Important")
+        result = self.client.patch(path, json=dict(saved=True, favorite=True, read=True, note="Review", highlights=[highlight]))
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertTrue(result.json["article"]["saved"])
+        self.assertEqual(self.client.patch(path, json={"highlights": [dict(highlight, end=10000)]}).status_code, 400)
+        self.assertEqual(self.client.post(path + "/cache").status_code, 400)
+        self.client.patch(path, json={"highlights": []})
+        html = b"<html><nav>Navigation</nav><article><p>" + b"Useful article text. " * 20 + b"</p></article></html>"
+        with patch("Backend.news.public_fetch", return_value=(html, "text/html", "", "https://example.org/0")):
+            cached = self.client.post(path + "/cache")
+        self.assertTrue(cached.json["article"]["cached"])
+        self.assertNotIn("Navigation", cached.json["article"]["body"])
+        self.assertEqual(self.client.get(self.base + "/articles?view=offline").json["total"], 1)
+        coll = self.client.post(self.base + "/collections", json={"name": "Research"}).json["id"]
+        membership = f"{self.base}/collections/{coll}/articles/{ident}"
+        self.assertEqual(self.client.put(membership).status_code, 200)
+        self.assertEqual(self.client.get(self.base + f"/articles?collection={coll}").json["total"], 1)
+        self.assertEqual(self.client.post(self.base + "/reading", json={"article_id": ident, "seconds": 65}).status_code, 200)
+        self.assertEqual(sum(self.client.get(self.base + "/stats?timezone=UTC").json["daily"].values()), 65)
+        self.assertEqual(self.client.post(self.base + "/reading", json={"article_id": ident, "seconds": -1}).status_code, 400)
+        self.assertEqual(self.client.get(self.base + "/stats?timezone=Bad/Zone").status_code, 400)
+        self.assertEqual(self.client.delete(self.base + f"/collections/{coll}").status_code, 200)
+        self.assertEqual(self.client.get(path).json["article"]["note"], "Review")
+        self.client.put(self.base + "/settings", json={"retention_days": 1})
+        with self.news.connect() as db:
+            db.execute("UPDATE articles SET added=?", (time.time() - 3 * 86400,))
+        self.news.prune()
+        self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_topics_opml_and_automation(self):
+        _, article = self.ingest()
+        topic = dict(name="Research", color="#123456", keywords=["TinyASR"], exclude=[], enabled=True, alert=True)
+        tid = self.client.post(self.base + "/topics", json=topic).json["id"]
+        self.assertIn(tid, self.client.get(self.base + "/articles/" + article["id"]).json["article"]["topic_ids"])
+        self.assertEqual(self.client.put(self.base + f"/topics/{tid}", json=dict(topic, exclude=["TinyASR"])).status_code, 200)
+        self.assertNotIn(tid, self.client.get(self.base + "/articles/" + article["id"]).json["article"]["topic_ids"])
+        opml = '<opml><body><outline text="Example" xmlUrl="https://example.net/rss"/></body></opml>'
+        self.assertEqual(self.client.post(self.base + "/subscriptions.opml", json={"opml": opml}).json["imported"], 1)
+        self.assertIn(b"https://example.net/rss", self.client.get(self.base + "/subscriptions.opml").data)
+        workflow = dict(name="News digest", trigger="schedule.weekly", actions=[{"type": "news.digest"}], enabled=True)
+        self.assertEqual(self.client.post("/api/automation/workflows", json=workflow).status_code, 201)
+        result = self.automation.action({"type": "news.digest"}, {"payload": {}, "trigger": "schedule.weekly"}, "test")
+        self.assertTrue((self.root / "storage" / result.removeprefix("Created ")).is_file())
+        workflow["trigger"] = "news.article.matched"
+        self.assertEqual(self.client.post("/api/automation/workflows", json=workflow).status_code, 400)
+        workflow["actions"] = [{"type": "notification.inbox", "message": "{category}: {title}"}]
+        self.assertEqual(self.client.post("/api/automation/workflows", json=workflow).status_code, 201)
+        self.automation.emit("news.article.matched", {"title": "Test", "category": "Speech"})
+        with self.automation.store.transaction() as db:
+            self.assertTrue(any(e["trigger"] == "news.article.matched" for e in db.all("events")))
+
+
+if __name__ == "__main__":
+    unittest.main()
