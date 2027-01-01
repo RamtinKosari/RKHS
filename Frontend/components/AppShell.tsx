@@ -14,11 +14,11 @@ import CinemaContent from "./CinemaContent"
 import UtilitiesContent from "./UtilitiesContent"
 import ChatContent from "./ChatContent"
 import PlannerContent from "./PlannerContent"
-import PlannerReminders from "./PlannerReminders"
 import FinanceContent from "./FinanceContent"
 import CreativeContent from "./CreativeContent"
 import AutomationContent from "./AutomationContent"
-import AutomationAlerts from "./AutomationAlerts"
+import NotificationCenter from "./NotificationCenter"
+import { automationInboxEvent } from "@/lib/automation"
 import NewsContent from "./NewsContent"
 
 const BookshelfContent = dynamic(() => import("./BookshelfContent"), {
@@ -35,6 +35,13 @@ export default function AppShell() {
     if (tab !== activeTab && !canChangeTab()) return
     setLinkedBook(null)
     setActiveTab(tab)
+  }
+  function openNotificationTarget(target: "planner" | "automation") {
+    if (target === "automation") {
+      try { window.sessionStorage.setItem(automationInboxEvent, "1") } catch { /* Storage may be disabled. */ }
+      window.dispatchEvent(new Event(automationInboxEvent))
+    }
+    changeTab(target)
   }
   function openBook(id: string) {
     setLinkedBook(id)
@@ -117,6 +124,7 @@ export default function AppShell() {
             <TabsContent value="news" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
+          <NotificationCenter onOpenTarget={openNotificationTarget} />
         </div>
       </header>
 
@@ -195,8 +203,6 @@ export default function AppShell() {
           </div>
         )}
       </main>
-      <PlannerReminders onOpen={() => changeTab("planner")} />
-      <AutomationAlerts onOpen={() => changeTab("automation")} />
     </div>
   )
 }

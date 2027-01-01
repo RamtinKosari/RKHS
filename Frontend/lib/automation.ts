@@ -9,7 +9,7 @@ export type Workflow = {
   timezone: string; actions: Action[]; enabled: boolean; kind_filter?: string; min_cents?: number
 }
 export type Run = { id: string; workflow_id: string; name: string; event_id: string; state: string; error: string; created: number; results: string[] }
-export type Notice = { id: string; message: string; created: number; read: boolean; sound?: NotificationSound; topic?: string; url?: string }
+export type Notice = { id: string; message: string; created: number; read: boolean; sound?: NotificationSound; topic?: string; url?: string; source?: string; target?: string }
 export const triggerLabels: Record<Trigger, string> = {
   "storage.file.uploaded": "File uploaded to Storage", "planner.session.stopped": "Planner timer stopped",
   "planner.item.completed": "Planner item completed", "finance.transaction.created": "Finance transaction added",

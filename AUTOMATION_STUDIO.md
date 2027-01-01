@@ -50,3 +50,11 @@ Use Automation → Inbox to test or mute sounds in the current browser. Audio re
 Workflow inbox actions have their own **Notification sound** selector. Choose **Use topic sound** to inherit the matched News topic’s sound, or select a sound for this action. **Preview sound** plays the selection in the browser.
 
 Edit the **Message template** to use {title}, {summary}, {category}, {kind}, {source} and {url}. **Use news template** inserts the RKHS Checkout format. The preview uses example values. Existing news templates without {summary} still receive an automatic excerpt and source.
+
+## Global notification center
+
+The bell in the RKHS header opens the notification center from any tab. New notifications appear in the top-right corner while the site is open. Dismissing a popup leaves the notification unread. Open the center to review unread or all notifications, mark individual entries read or unread, or mark everything read.
+
+Automation and News notifications use the existing Automation database. Planner reminders are also stored there, with their scheduled time. The server checks reminders every 30 seconds and recovers up to seven days of missed reminders after downtime. Completed items are skipped. The browser checks the inbox every 15 seconds. Older unread items remain in the list without replaying popups or sounds on page load.
+
+The existing sound setting in Automation → Inbox controls browser audio. Browsers may require an interaction before playing sound. Optional Planner desktop notifications still require browser permission. The server must run for scheduled reminders to be collected promptly.
