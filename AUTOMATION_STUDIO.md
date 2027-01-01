@@ -8,6 +8,7 @@ Open **Automation** to connect local RKHS events to ordered actions. Start with 
 - **Planner timer stopped** and **Planner item completed** support event type filters.
 - **Finance transaction added** supports income or expense filtering and a minimum amount.
 - **Creative document saved** supports document type filtering.
+- **News matches a topic** supports an optional case-sensitive topic name filter.
 - **Daily**, **weekly** and **monthly** schedules use the selected time and IANA time zone. Monthly schedules use the last valid day when the selected day is absent.
 
 ## Actions
@@ -15,6 +16,7 @@ Open **Automation** to connect local RKHS events to ordered actions. Start with 
 - **Copy PDF to Bookshelf Inbox** copies an uploaded PDF to Documents/Bookshelf/Inbox.
 - **Copy uploaded file to folder** copies into a relative Storage folder without removing the source.
 - **Create a weekly activity report** writes Markdown under Reports/Automation.
+- **Create weekly news digest** writes matching articles from the last seven days under Reports/News and requires a schedule trigger.
 - **Create a Planner task** supports a title template and a due date offset.
 - **Send an inbox notification** displays a message in Automation Inbox and an in-app alert.
 - **Export a creative snapshot** writes the saved document as JSON under Reports/Automation/Creative snapshots. Asset references are included, but image files require a separate backup.

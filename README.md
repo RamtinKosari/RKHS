@@ -22,6 +22,7 @@ streaming, and a Netflix-style personal cinema.
 - **Finance** — local ledger, budgets and recurring payments (see [Personal Finance](FINANCE.md))
 - **Creative** — local drawing, moodboard and storyboard tools, with optional self-hosted draw.io (see [Creative Studio](CREATIVE_STUDIO.md))
 - **Automation** — event-based and scheduled workflows (see [Automation Studio](AUTOMATION_STUDIO.md))
+- **News** — local feeds, research discovery, topic tracking and annotated reading (see [News](NEWS.md))
 
 ## Quick Start
 

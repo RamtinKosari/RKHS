@@ -1,0 +1,59 @@
+# News
+
+Open **News** to use the local reading desk. The server fetches public feeds and keeps the index in SQLite. No account or API key is needed for the included sources.
+
+## Getting started
+
+The first request starts the news worker. Initial synchronization runs in the background and can take time. Open **Feeds** to see each source's last successful refresh and any errors. Use **Refresh feeds** to request another sync. Individual subscriptions can be paused, edited or refreshed.
+
+The included subscriptions are Hugging Face Daily Papers, arXiv computation and language, sound, machine learning and astrophysics, NASA, Spaceflight Now and Minecraft. You can add RSS or Atom URLs and import or export RSS subscriptions as OPML. The Hugging Face API subscription is configured separately and is excluded from OPML.
+
+The dashboard shows unread counts, followed topics, recent articles and top community papers. The top-vote view uses the votes reported by Hugging Face for papers already indexed locally during the last 30 days. It does not rank every arXiv paper or establish peer review. Hugging Face Daily Papers supplies the current daily list, so the local ranking grows over time.
+
+## Topics and reading
+
+The editable presets cover language models, small and local models, speech recognition and synthesis, astrophysics, space exploration and SpaceX, and Minecraft. Each enabled topic matches any keyword in an article title or summary, with excluded terms taking precedence. Matching uses word boundaries and is case-insensitive. Editing a topic updates existing matches.
+
+Search and filter the article list by source, topic or collection. Open a title to read its feed summary. You can bookmark, favorite, mark read, add notes and colored highlights, or place the article in a collection. Select text in the reader to highlight or translate it. Notes and highlights are stored on the server.
+
+**Cache article** attempts to extract readable public HTML text for offline use. The original publisher link remains available. Some sites provide only summaries, require login, block extraction or disallow storage. RKHS does not bypass those restrictions. Remove summary highlights before caching a full article so their positions remain valid. Full-text caching is optional and should be used in accordance with the publisher's terms.
+
+Translation uses the same locally installed Argos language packages as Bookshelf. Available pairs depend on the models installed on the server. See the Bookshelf translation setup guide for installation. Some pairs may use an intermediate language. The reader accepts up to 3,000 characters per translation.
+
+Reading statistics count time while the reader is open in a visible browser tab. Daily, weekly, monthly and yearly totals use the browser's time zone. Cached articles, notes and summaries remain available without internet access while the RKHS server is reachable.
+
+## Automation
+
+Enable **Notify in Automation inbox** on a topic to receive an inbox notice for newly discovered matches. The initial fetch of each subscription does not generate alerts. A new match also emits **News matches a topic**, which can trigger a workflow. An optional topic-name filter is case-sensitive. Templates support {title}, {category} and {kind}.
+
+A scheduled workflow can use **Create weekly news digest** to write a Markdown report of the last seven days of matching articles to Storage under Reports/News. The report uses local data and does not fetch publishers again.
+
+## Storage and operation
+
+The default database is `.local/news/news.sqlite3`. Set `RKHS_NEWS_DB` to change the path. Set `RKHS_NEWS_WORKER=0` to disable automatic synchronization. Manual refresh remains available. The worker checks for due feeds each minute and respects each subscription's interval, which defaults to 60 minutes.
+
+Settings can retain unprotected feed entries for a chosen number of days. Zero keeps all entries. Bookmarks, favorites, notes, highlights, collections, cached articles and entries with reading history are protected from automatic pruning. Back up the database while the backend is stopped or use SQLite's backup facility.
+
+Feed requests accept public HTTP and HTTPS destinations on standard ports. DNS addresses are checked and pinned for each redirect. The fetcher honors configured HTTP CONNECT proxies without credentials and enforces a 4 MB response limit. Local and private network URLs are blocked. Source errors appear in Feeds. Anyone with access to the existing RKHS server can manage this shared library, so use trusted network access controls.
+
+## Future Telegram monitoring
+
+Telegram monitoring is planned and is not connected in this release. A future opt-in integration could accept channel posts through the Bot API where the bot has been added to the channel. The bot receives channel messages only where it has access. A personal-account connector would require a separate authorization and security design.
+
+A proposed pipeline would retain the channel and message identifiers, source link and timestamp, deduplicate edits, then compare the post with the user's topic keywords and an optional natural-language topic description. A local embedding or language model could score semantic matches, including posts that mention a new speech model without using the exact tracked name. Provide a review queue with the score and reason, configurable thresholds and per-channel consent. Approved matches could enter the same library with clear Telegram attribution.
+
+Keep tokens server-side, provide disconnect and data-deletion controls, and avoid sending private channel text to external models without explicit permission. Bot API polling or webhooks would receive future updates. Historical backfill needs separate evaluation. No Telegram credentials or messages are collected by this release.
+
+## References
+
+- [Hugging Face Hub API](https://huggingface.co/docs/hub/api)
+- [arXiv API and feed information](https://info.arxiv.org/help/api/index.html)
+- [Minecraft RSS feed discussion](https://bugs.mojang.com/browse/WEB/issues/WEB-7444)
+- [Telegram Bot API](https://core.telegram.org/bots/api)
+- [Telegram bot message access](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
+
+## Verification
+
+```bash
+python3 -m unittest Backend.tests.test_news -v
+```
