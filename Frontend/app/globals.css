@@ -232,3 +232,13 @@
 .chat-composer { field-sizing: content; min-height: 2.5rem; max-height: 10rem; overflow-y: auto; }
 .chat-markdown > .chat-code { margin: .25rem 0; min-width: min(20rem, 100%); }
 .chat-markdown { overflow-wrap: anywhere; }
+
+/* Keep the navigation underline inside its horizontal scrolling area. */
+.nav-tabs { scrollbar-width: none; padding: 3px 0 6px; }
+.nav-tabs::-webkit-scrollbar { display: none; }
+.chat-panels [data-panel] { min-width: 0; }
+.chat-panels-animate [data-panel] { transition: flex-grow 200ms ease, flex-basis 200ms ease; }
+.chat-composer { min-height: 2rem; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-panels-animate [data-panel] { transition: none; }
+}

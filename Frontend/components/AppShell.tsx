@@ -27,19 +27,19 @@ export default function AppShell() {
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-50 border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-2">
+        <div className="mx-auto flex h-12 items-center justify-between gap-2 px-3 sm:px-5">
           <div className="flex items-center gap-3 shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-700 dark:from-zinc-100 dark:to-zinc-400 flex items-center justify-center shadow-sm">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-700 dark:from-zinc-100 dark:to-zinc-400 flex items-center justify-center shadow-sm">
               <span className="text-xs font-bold text-white dark:text-zinc-900">RK</span>
             </div>
             <div className="hidden md:block">
               <h1 className="text-sm font-semibold tracking-tight">RKHS Home Server</h1>
-              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Ramtin Kosari Services</p>
+
             </div>
           </div>
 
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AppTab)} className="w-fit min-w-0 overflow-x-auto">
-            <TabsList variant="line" className="h-9 bg-transparent w-max">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AppTab)} className="nav-tabs w-fit min-w-0 overflow-x-auto overflow-y-hidden">
+            <TabsList variant="line" className="h-8 w-max bg-transparent">
               <TabsTrigger value="storage" className="gap-2 px-3 text-xs">
                 <HardDrive className="w-4 h-4" />
                 <span className="hidden sm:inline">Storage</span>
@@ -64,7 +64,7 @@ export default function AppShell() {
                 <MessageCircle className="w-4 h-4" />
                 <span className="hidden sm:inline">Chat</span>
               </TabsTrigger>
-              <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" disabled>
+              <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" aria-label="Dashboard, coming soon" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
               </TabsTrigger>
@@ -82,7 +82,7 @@ export default function AppShell() {
       </header>
 
       {/* Main Content Area */}
-      <main className="p-6 md:p-10">
+      <main className={activeTab === "chat" ? "h-[calc(100dvh-3rem)] min-h-0" : "p-6 md:p-10"}>
         {activeTab === "storage" && (
           <ErrorBoundary
             fallback={

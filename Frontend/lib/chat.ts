@@ -1,7 +1,7 @@
 import { apiUrl } from "@/lib/api"
 import type { ChatCrypto, FileSecret } from "./chat-crypto"
 
-export type ChatRoom = { id: string; name: string; private: boolean; invite?: string; owner?: boolean; crypto?: ChatCrypto | null }
+export type ChatRoom = { id: string; name: string; private: boolean; invite?: string; owner?: boolean; description?: string; avatarVersion?: string | null; crypto?: ChatCrypto | null }
 export type SavedRoom = { id: string; token: string }
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; secret?: FileSecret; kind?: "voice" | null; duration?: number | null; waveform?: number[] | null }
 export type ChatMessage = {
