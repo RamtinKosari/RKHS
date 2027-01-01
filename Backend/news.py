@@ -547,7 +547,8 @@ class News:
                 "feeds": {"category": "TEXT NOT NULL DEFAULT 'technology'", "default_venue": "TEXT NOT NULL DEFAULT ''"},
                 "articles": {"category": "TEXT NOT NULL DEFAULT 'technology'", "image_url": "TEXT NOT NULL DEFAULT ''",
                              "venue": "TEXT NOT NULL DEFAULT ''", "authors": "TEXT NOT NULL DEFAULT ''",
-                             "date_inferred": "INTEGER NOT NULL DEFAULT 0", "venue_edited": "INTEGER NOT NULL DEFAULT 0"},
+                             "date_inferred": "INTEGER NOT NULL DEFAULT 0", "venue_edited": "INTEGER NOT NULL DEFAULT 0",
+                             "manual": "INTEGER NOT NULL DEFAULT 0"},
                 "topics": {"scope": "TEXT NOT NULL DEFAULT 'all'", "description": "TEXT NOT NULL DEFAULT ''",
                            "match_mode": "TEXT NOT NULL DEFAULT 'any'", "venues": "TEXT NOT NULL DEFAULT '[]'",
                            "sound": "TEXT NOT NULL DEFAULT 'chime'"},
@@ -978,7 +979,7 @@ def make_blueprint(news):
             where = " WHERE " + " AND ".join(conditions) if conditions else ""
             total = db.execute("SELECT count(*) FROM articles a" + where, args).fetchone()[0]
             rows = db.execute("""SELECT a.id,a.feed_id,a.source,a.title,a.url,substr(a.summary,1,600) AS summary,a.published,a.score,
-                a.category,a.image_url,a.venue,a.authors,a.date_inferred,a.saved,a.favorite,a.is_read,
+                a.category,a.image_url,a.venue,a.authors,a.date_inferred,a.manual,a.saved,a.favorite,a.is_read,
                 (a.body<>'') AS cached FROM articles a""" + where + " ORDER BY " + order + ",a.id LIMIT 40 OFFSET ?", [*args, offset]).fetchall()
             ids = [r["id"] for r in rows]
             relations = ({}, {})
@@ -989,6 +990,39 @@ def make_blueprint(news):
                     for ident, value in db.execute(f"SELECT article_id,{column} FROM {table} WHERE article_id IN ({placeholders})", ids):
                         mapping.setdefault(ident, []).append(value)
             return jsonify(items=[article_json(db, r, relations=relations) for r in rows], total=total)
+
+    @bp.post("/links")
+    def add_link():
+        data = body()
+        url = canonical_url(data.get("url"))
+        host = urlsplit(url).hostname or ""
+        if urlsplit(url).scheme != "https" or not (host == "linkedin.com" or host.endswith(".linkedin.com") or host == "lnkd.in"):
+            raise ValueError("Enter an HTTPS LinkedIn post or article link.")
+        title = text_field(data.get("title"), "Title", 500)
+        summary = text_field(data.get("summary", ""), "Post excerpt", 30000, False)
+        author = text_field(data.get("author", ""), "Author", 200, False)
+        category = data.get("category", "technology")
+        if category not in ("technology", "paper"):
+            raise ValueError("Invalid news category.")
+        ident = hashlib.sha256(url.encode()).hexdigest()[:32]
+        with news.connect() as db:
+            if db.execute("SELECT 1 FROM articles WHERE id=?", (ident,)).fetchone():
+                raise ValueError("This link is already in your News library.")
+            now = time.time()
+            db.execute("""INSERT INTO articles(id,source,title,url,summary,published,added,category,authors,manual,date_inferred,saved)
+                VALUES (?,'LinkedIn',?,?,?,?,?,?,?,1,1,1)""", (ident, title, url, summary, now, now, category, author))
+            topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
+            news.match_article(db, ident, title + " " + summary, topics, category, "")
+            return jsonify(article=article_json(db, row_or_404(db, "articles", ident), True)), 201
+
+    @bp.delete("/links/<ident>")
+    def delete_link(ident):
+        with news.connect() as db:
+            row = row_or_404(db, "articles", ident)
+            if not row["manual"]:
+                raise ValueError("Only manually added links can be removed here.")
+            db.execute("DELETE FROM articles WHERE id=?", (ident,))
+            return jsonify(ok=True)
 
     @bp.get("/articles/<ident>")
     def get_article(ident):
@@ -1042,6 +1076,8 @@ def make_blueprint(news):
     def article_image(ident):
         with news.connect() as db:
             row = row_or_404(db, "articles", ident)
+            if row["manual"]:
+                return jsonify(error="No image is fetched for manually added links."), 404
             enabled = db.execute("SELECT value FROM meta WHERE key='show_images'").fetchone()
             if enabled and enabled[0] == "0":
                 return jsonify(error="Images are disabled."), 404
@@ -1081,6 +1117,8 @@ def make_blueprint(news):
         with news.connect() as db:
             row = row_or_404(db, "articles", ident)
             url = row["url"]
+            if row["manual"]:
+                raise ValueError("Manually added links are not fetched. Paste the excerpt when adding the link.")
             if row["body"]:
                 return jsonify(article=article_json(db, row, True))
             if json.loads(row["highlights"]):

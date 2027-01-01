@@ -180,6 +180,27 @@ class NewsTests(unittest.TestCase):
         self.assertIn("apache-2.0", items[0]["summary"])
         self.assertIn("OCR", items[0]["summary"])
 
+    def test_linkedin_manual_links(self):
+        payload = {"url": "https://www.linkedin.com/posts/example-123", "title": "New OCR paper",
+                   "summary": "Object detection and OCR research", "author": "Researcher", "category": "paper"}
+        with patch("Backend.news.public_fetch") as fetch:
+            response = self.client.post(self.base + "/links", json=payload)
+            self.assertEqual(response.status_code, 201, response.json)
+            article = response.json["article"]
+            self.assertTrue(article["saved"])
+            self.assertTrue(article["manual"])
+            self.assertTrue(article["topic_ids"])
+            self.assertEqual(self.client.get(self.base + "/articles?q=New%20OCR").json["total"], 1)
+            self.assertTrue(self.client.get(self.base + "/articles").json["items"][0]["manual"])
+            self.assertEqual(self.client.post(self.base + "/links", json=payload).status_code, 400)
+            self.assertEqual(self.client.post(self.base + "/articles/" + article["id"] + "/cache").status_code, 400)
+            self.assertEqual(self.client.get(self.base + "/articles/" + article["id"] + "/image").status_code, 404)
+            fetch.assert_not_called()
+        for url in ("http://linkedin.com/posts/test", "https://linkedin.com.evil.org/posts/test", "file:///tmp/test"):
+            self.assertEqual(self.client.post(self.base + "/links", json=dict(payload, url=url)).status_code, 400)
+        self.assertEqual(self.client.delete(self.base + "/links/" + article["id"]).status_code, 200)
+        self.assertEqual(self.client.get(self.base + "/articles?q=New%20OCR").json["total"], 0)
+
     def test_ingestion_search_events_and_errors(self):
         fid, article = self.ingest()
         self.assertTrue(article["topic_ids"])
