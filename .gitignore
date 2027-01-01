@@ -9,3 +9,5 @@ __pycache__/
 /.local/chat/
 
 /.local/planner/
+
+/.local/finance/
