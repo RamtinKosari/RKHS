@@ -109,3 +109,7 @@ Browse model cards already indexed from Hugging Face, or enter an organization/m
 ## Paper Network
 
 Open a paper and choose **Paper Network**, or select a recent paper in the network view. The graph shows up to eight matched references and eight recent citing papers from OpenAlex. Select a node to explore its neighborhood. The server caches each view for 24 hours and offers a manual refresh. Exact title matching can fail or be ambiguous. Unmatched references and papers outside OpenAlex are not shown.
+
+## Trend Detection
+
+Open **Trends** to compare enabled topics across the latest 7 or 30 UTC calendar days and the preceding equal period. The current day is partial. Charts show locally indexed publication counts and the number of sources in the current period. Select a topic to open its articles. Feed coverage, duplicates and topic changes affect the results.

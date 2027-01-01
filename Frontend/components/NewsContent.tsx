@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Radar, Boxes, Network, Tags, Rss, Sparkles } from "lucide-react"
+import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Radar, Boxes, Network, TrendingUp, Tags, Rss, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,18 +12,20 @@ import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
 import NewsStats from "./news/NewsStats"
 import NewsImage from "./news/NewsImage"
+import NewsTrends from "./news/NewsTrends"
 import PaperNetwork from "./news/PaperNetwork"
 import ModelExplorer from "./news/ModelExplorer"
 import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
   { id: "unread", label: "Unread", icon: CircleDot }, { id: "saved", label: "Saved", icon: Bookmark }, { id: "favorites", label: "Favorites", icon: Star },
   { id: "offline", label: "Offline", icon: Archive }, { id: "collections", label: "Collections", icon: FolderOpen },
   { id: "topics", label: "Topics", icon: Tags }, { id: "feeds", label: "Feeds", icon: Rss },
+  { id: "trends", label: "Trends", icon: TrendingUp },
   { id: "network", label: "Paper Network", icon: Network },
   { id: "models", label: "Model Explorer", icon: Boxes },
   { id: "radar", label: "Research Radar", icon: Radar },
@@ -150,6 +152,7 @@ export default function NewsContent() {
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
+        {section === "trends" && <NewsTrends onTopic={selectTopic} />}
         {section === "network" && <PaperNetwork initial={networkPaper} />}
         {section === "models" && <ModelExplorer />}
         {section === "radar" && <ResearchRadar onOpen={setArticle} />}
