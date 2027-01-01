@@ -17,6 +17,7 @@ from planner import make_blueprint as make_planner_blueprint
 from finance import make_blueprint as make_finance_blueprint
 from creative import make_blueprint as make_creative_blueprint
 from automation import Automation, make_blueprint as make_automation_blueprint
+from news import News, make_blueprint as make_news_blueprint
 
 app = Flask(__name__)
 CORS(app)  # Enables cross-origin requests from your frontend
@@ -50,6 +51,16 @@ app.register_blueprint(make_server_blueprint(lambda: UPLOAD_FOLDER))
 app.register_blueprint(make_images_blueprint())
 app.register_blueprint(make_chat_blueprint())
 automation = Automation(lambda: UPLOAD_FOLDER)
+
+def news_match(event):
+    alert = event.pop("alert", False)
+    automation.emit("news.article.matched", event)
+    if alert:
+        automation.notify("news-" + event["id"] + "-" + event["category"],
+                          event["category"] + ": " + event["title"])
+
+news = News(on_match=news_match)
+app.register_blueprint(make_news_blueprint(news))
 app.register_blueprint(make_planner_blueprint(
     on_session_stopped=lambda session: automation.emit("planner.session.stopped", {"session_id": session["id"], "kind": session["kind"]}),
     on_item_completed=lambda item: automation.emit("planner.item.completed", {"id": item["id"], "title": item["title"], "kind": item["kind"], "occurrence": item["occurrence"]})))
@@ -63,6 +74,7 @@ app.register_blueprint(make_automation_blueprint(automation))
 @app.before_request
 def start_automation_worker():
     automation.start_worker()
+    news.start_worker()
 
 
 def load_passwords():
