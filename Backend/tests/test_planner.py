@@ -1,3 +1,5 @@
+import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -97,6 +99,53 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(self.client.post(self.base + "/items", json=[]).status_code, 400)
         self.assertEqual(self.client.get(self.base + "/calendar?start=2020-01-01&end=2026-01-01").status_code, 400)
         self.assertEqual(self.client.post(self.base + "/sessions/start", json=[]).status_code, 400)
+
+    def test_projects_colors_and_legacy_items(self):
+        project = self.client.post(self.base + "/projects", json={
+            "name": "Research", "color": "#16a34a", "description": "Reading"}).json["project"]
+        self.assertEqual(self.client.post(self.base + "/projects", json={
+            "name": "research", "color": "#16a34a"}).status_code, 409)
+        legacy = self.create(recurrence="none")
+        self.assertEqual(legacy["priority"], "normal")
+        item = self.create(recurrence="none", project_id=project["id"], color="#E11D48", priority="high")
+        self.assertEqual(item["color"], "#e11d48")
+        self.assertEqual(self.client.post(self.base + "/items", json={
+            **self.item, "project_id": "a" * 32}).status_code, 400)
+        self.assertEqual(self.client.post(self.base + "/items", json={
+            **self.item, "color": "red"}).status_code, 400)
+        self.assertEqual(self.client.put(self.base + "/projects/" + project["id"], json={
+            "name": "Study", "color": "#3b82f6"}).status_code, 200)
+        self.assertEqual(self.client.delete(self.base + "/projects/" + project["id"]).status_code, 200)
+        result = self.calendar("2026-01-01", "2026-01-31")
+        self.assertEqual(result["projects"], [])
+        self.assertIsNone(next(i for i in result["items"] if i["id"] == item["id"])["project_id"])
+
+    def test_priority_reordering_and_validation(self):
+        a = self.create(recurrence="none")
+        b = self.create(recurrence="none")
+        c = self.create(recurrence="none", priority="high")
+        path = self.base + "/tasks/reorder"
+        self.assertEqual(self.client.post(path, json={"priority": "normal", "ids": [b["id"], a["id"]]}).status_code, 200)
+        self.assertEqual(self.client.post(path, json={"priority": "normal", "ids": [b["id"]]}).status_code, 409)
+        self.assertEqual(self.client.post(path, json={"priority": "high", "ids": [a["id"], c["id"]],
+                                                       "moved": a["id"]}).status_code, 200)
+        items = {i["id"]: i for i in self.calendar("2026-01-01", "2026-01-31")["items"]}
+        self.assertEqual((items[a["id"]]["priority"], items[a["id"]]["rank"]), ("high", 0))
+        self.assertEqual(items[c["id"]]["rank"], 1)
+        self.assertEqual(self.client.post(path, json={"priority": "high", "ids": [a["id"], a["id"]]}).status_code, 400)
+        self.assertEqual(self.client.post(self.base + "/items", json={**self.item, "priority": "critical"}).status_code, 400)
+
+    def test_existing_database_gets_organization_defaults(self):
+        item = self.create(recurrence="none")
+        with sqlite3.connect(self.path) as db:
+            data = json.loads(db.execute("SELECT data FROM items WHERE id=?", (item["id"],)).fetchone()[0])
+            for key in ("priority", "color", "project_id", "rank"):
+                data.pop(key)
+            db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(data), item["id"]))
+        result = self.calendar("2026-01-01", "2026-01-31")
+        self.assertEqual(result["items"][0]["priority"], "normal")
+        self.assertEqual(result["entries"][0]["item"]["rank"], 0)
+        self.assertIsNone(result["items"][0]["project_id"])
 
 
 if __name__ == "__main__":

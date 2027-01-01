@@ -17,6 +17,17 @@ class Invalid(ValueError):
     pass
 
 
+PRIORITIES = ("urgent", "high", "normal", "low")
+DEFAULT_COLOR = "#6366f1"
+
+
+def _color(value):
+    import re
+    if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise Invalid("Choose a valid six-digit color")
+    return value.lower()
+
+
 def _local(value, field):
     if not isinstance(value, str):
         raise Invalid(f"{field} must be a local date and time")
@@ -57,6 +68,16 @@ def validate_item(data):
     kind = data.get("kind", "task")
     if kind not in ("task", "event", "study"):
         raise Invalid("Invalid item type")
+    priority = data.get("priority", "normal")
+    if priority not in PRIORITIES:
+        raise Invalid("Invalid priority")
+    color = _color(data["color"]) if data.get("color") else None
+    project_id = data.get("project_id") or None
+    if project_id is not None and (not isinstance(project_id, str) or len(project_id) != 32):
+        raise Invalid("Invalid project")
+    rank = data.get("rank", 0)
+    if type(rank) is not int or not 0 <= rank <= 1000000000:
+        raise Invalid("Invalid task order")
     start = _local(data.get("start"), "Start")
     zone = data.get("timezone", "UTC")
     _zone(zone)
@@ -99,7 +120,8 @@ def validate_item(data):
     return dict(title=title.strip(), kind=kind, start=data["start"], end=data.get("end") or None,
                 due=data.get("due") or None, timezone=zone, recurrence=recurrence,
                 until=until if recurrence != "none" else None, reminder=reminder,
-                status=status, description=description, links=clean_links)
+                status=status, description=description, links=clean_links, priority=priority,
+                color=color, project_id=project_id, rank=rank)
 
 
 def _matches(day, anchor, recurrence):
@@ -155,6 +177,9 @@ class PlannerStore:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS projects (
+              id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, description TEXT NOT NULL DEFAULT '');
+            CREATE UNIQUE INDEX IF NOT EXISTS project_name ON projects(name COLLATE NOCASE);
             CREATE TABLE IF NOT EXISTS statuses (
               item_id TEXT REFERENCES items(id) ON DELETE CASCADE, occurrence TEXT, status TEXT NOT NULL,
               PRIMARY KEY(item_id, occurrence));
@@ -176,7 +201,22 @@ def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
                          Path(__file__).resolve().parents[1] / ".local/planner/planner.sqlite3")
 
     def read_items(db):
-        return [dict(json.loads(row["data"]), id=row["id"]) for row in db.execute("SELECT * FROM items")]
+        return [dict({"priority": "normal", "color": None, "project_id": None, "rank": 0},
+                     **dict(json.loads(row["data"]), id=row["id"])) for row in db.execute("SELECT * FROM items")]
+
+    def check_project(db, item):
+        if item["project_id"] and not db.execute("SELECT 1 FROM projects WHERE id=?", (item["project_id"],)).fetchone():
+            raise Invalid("Project not found")
+
+    def project_data(data):
+        if not isinstance(data, dict):
+            raise Invalid("Expected a project")
+        name, description = data.get("name", ""), data.get("description", "")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            raise Invalid("Project name must contain 1–100 characters")
+        if not isinstance(description, str) or len(description) > 2000:
+            raise Invalid("Project description is limited to 2000 characters")
+        return name.strip(), _color(data.get("color", DEFAULT_COLOR)), description.strip()
 
     def error(exc, code=400):
         return jsonify(error=str(exc)), code
@@ -200,9 +240,66 @@ def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
                     entries.append(dict(occurrence, item=item,
                                         status=statuses.get((item["id"], occurrence["key"]), item["status"])))
             entries.sort(key=lambda e: datetime.fromisoformat(e["start"]).timestamp())
-            return jsonify(items=items, entries=entries)
+            with store.connect() as db:
+                projects = [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY name COLLATE NOCASE")]
+            return jsonify(items=items, entries=entries, projects=projects)
         except Invalid as exc:
             return error(exc)
+
+    @bp.route("/projects", methods=["POST"])
+    @bp.route("/projects/<project_id>", methods=["PUT", "DELETE"])
+    def project(project_id=None):
+        try:
+            with store.connect() as db:
+                if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                    return error("Project not found", 404)
+                if request.method == "DELETE":
+                    for row in db.execute("SELECT * FROM items").fetchall():
+                        item = json.loads(row["data"])
+                        if item.get("project_id") == project_id:
+                            item["project_id"] = None
+                            db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), row["id"]))
+                    db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+                    return jsonify(ok=True)
+                name, color, description = project_data(request.get_json(silent=True))
+                if project_id:
+                    db.execute("UPDATE projects SET name=?, color=?, description=? WHERE id=?",
+                               (name, color, description, project_id))
+                else:
+                    project_id = uuid.uuid4().hex
+                    db.execute("INSERT INTO projects VALUES (?, ?, ?, ?)", (project_id, name, color, description))
+                return jsonify(project=dict(id=project_id, name=name, color=color, description=description)), 200
+        except Invalid as exc:
+            return error(exc)
+        except sqlite3.IntegrityError:
+            return error("A project with that name already exists", 409)
+
+    @bp.post("/tasks/reorder")
+    def reorder_tasks():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error("Expected a task order")
+        priority, ids = data.get("priority"), data.get("ids")
+        if (priority not in PRIORITIES or not isinstance(ids, list) or not ids
+                or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids)):
+            return error("Invalid task order")
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            tasks = {i["id"]: i for i in read_items(db) if i["kind"] == "task"}
+            moved = data.get("moved")
+            if moved is not None and (not isinstance(moved, str) or moved not in tasks):
+                return error("Task not found", 404)
+            expected = {key for key, task in tasks.items() if task["priority"] == priority}
+            if moved:
+                expected.add(moved)
+            if set(ids) != expected:
+                return error("Tasks changed. Refresh and try again.", 409)
+            for rank, key in enumerate(ids):
+                item = tasks[key]
+                item.pop("id")
+                item.update(priority=priority, rank=rank)
+                db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), key))
+        return jsonify(ok=True)
 
     @bp.post("/items")
     def create_item():
@@ -210,6 +307,10 @@ def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
             item = validate_item(request.get_json(silent=True))
             item_id = uuid.uuid4().hex
             with store.connect() as db:
+                check_project(db, item)
+                if item["kind"] == "task":
+                    item["rank"] = max((i["rank"] for i in read_items(db) if i["kind"] == "task"
+                                        and i["priority"] == item["priority"]), default=-1) + 1
                 db.execute("INSERT INTO items VALUES (?, ?)", (item_id, json.dumps(item)))
             return jsonify(item=dict(item, id=item_id)), 201
         except Invalid as exc:
@@ -220,10 +321,17 @@ def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
         try:
             item = validate_item(request.get_json(silent=True))
             with store.connect() as db:
+                check_project(db, item)
                 row = db.execute("SELECT data FROM items WHERE id=?", (item_id,)).fetchone()
                 if not row:
                     return error("Item not found", 404)
                 previous = json.loads(row["data"])
+                if item["kind"] == "task":
+                    if previous.get("kind") == "task" and previous.get("priority", "normal") == item["priority"]:
+                        item["rank"] = previous.get("rank", 0)
+                    else:
+                        item["rank"] = max((i["rank"] for i in read_items(db) if i["kind"] == "task"
+                                            and i["priority"] == item["priority"]), default=-1) + 1
                 db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), item_id))
                 if any(previous.get(k) != item.get(k) for k in ("start", "timezone", "recurrence", "until")):
                     db.execute("DELETE FROM statuses WHERE item_id=?", (item_id,))
