@@ -10,9 +10,23 @@ The included subscriptions are Hugging Face Daily Papers, arXiv computation and 
 
 The dashboard shows unread counts, followed topics, recent articles and top community papers. The top-vote view uses the votes reported by Hugging Face for papers already indexed locally during the last 30 days. It does not rank every arXiv paper or establish peer review. Hugging Face Daily Papers supplies the current daily list, so the local ranking grows over time.
 
+## Technology and papers
+
+**Technology** shows news articles and **Papers** shows individual research papers. **All articles** combines both. Each feed has a category that can be changed under **Feeds**. New RSS subscriptions default to Technology unless recognized as arXiv. Select Papers for a research journal feed and optionally set its default journal or venue.
+
+Paper cards show available authors and venue information. Open a paper to read its abstract, save notes, visit the publisher or open an arXiv PDF when available. Edit an individual paper's journal in **Notes**. Journal information is only as complete as the feed metadata or your edits. The Papers view can filter by journal or venue.
+
+## Dates and images
+
+The dashboard, Technology and Papers views start with the **last 7 days**. Use the date selector for Today, This week, Last 7/30/90 days or all stored dates. This week starts on Monday in the browser's local time zone. The rolling seven-day window includes the preceding seven 24-hour periods. Saved, favorite and offline lists start with all stored dates.
+
+Dates come from the publisher's feed. If the feed has no usable date, RKHS records when it first saw the item and labels it **First seen**. The server stores only items delivered by each feed and does not automatically retrieve historical archives. The dashboard's top-community-papers panel uses the last 30 days of locally indexed Hugging Face papers.
+
+Images come from feed thumbnails or, for technology articles without a thumbnail, the publisher page's Open Graph or Twitter image metadata. The server fetches and caches supported raster images on demand. Some publishers block access or provide no image. Disable **Load publisher images** in Settings to stop image requests. Image discovery can visit the publisher's page and image host from the server.
+
 ## Topics and reading
 
-The editable presets cover language models, small and local models, speech recognition and synthesis, astrophysics, space exploration and SpaceX, and Minecraft. Each enabled topic matches any keyword in an article title or summary, with excluded terms taking precedence. Matching uses word boundaries and is case-insensitive. Editing a topic updates existing matches.
+The editable presets cover language models, small and local models, speech recognition and synthesis, astrophysics, space exploration and SpaceX, and Minecraft. Each enabled topic can apply to papers, technology or both. Add comma-separated keywords and choose any or all keyword matching. Excluded terms take precedence. Matching uses word boundaries and is case-insensitive. An optional journal list restricts matches to those venues. A plain-language interest description can also match when at least two meaningful words appear in the title or summary, or one when the description contains only one meaningful word. This is local word matching. Editing a topic updates existing matches.
 
 Search and filter the article list by source, topic or collection. Open a title to read its feed summary. You can bookmark, favorite, mark read, add notes and colored highlights, or place the article in a collection. Select text in the reader to highlight or translate it. Notes and highlights are stored on the server.
 
