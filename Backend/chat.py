@@ -83,7 +83,8 @@ def _media_type(head, name):
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identities (
- id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL
+ id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+ avatar_file TEXT, avatar_mime TEXT, avatar_version TEXT
 );
 CREATE TABLE IF NOT EXISTS rooms (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
@@ -130,6 +131,11 @@ def make_blueprint(data_dir=None):
                     try:
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.executescript(SCHEMA)
+                        columns = {r[1] for r in conn.execute("PRAGMA table_info(identities)")}
+                        for column in ("avatar_file", "avatar_mime", "avatar_version"):
+                            if column not in columns:
+                                conn.execute(f"ALTER TABLE identities ADD COLUMN {column} TEXT")
+                        (root / "avatars").mkdir(exist_ok=True, mode=0o700)
                         # Remove legacy tombstones and their reply previews.
                         conn.execute("UPDATE messages SET reply_to=NULL WHERE reply_to IN (SELECT id FROM messages WHERE deleted=1)")
                         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE deleted=1)")
@@ -224,7 +230,9 @@ def make_blueprint(data_dir=None):
             if parent:
                 reply = {"id": parent["id"], "author": parent["author_name"],
                          "body": "Message deleted" if parent["deleted"] else parent["body"][:160]}
-        return {"id": row["id"], "author": row["author_name"], "body": row["body"],
+        author = conn.execute("SELECT id,avatar_version FROM identities WHERE id=?", (row["author_id"],)).fetchone()
+        avatar = f"/api/chat/profiles/{author['id']}/avatar?v={author['avatar_version']}" if author and author["avatar_version"] else None
+        return {"id": row["id"], "author": row["author_name"], "avatar": avatar, "body": row["body"],
                 "mine": row["author_id"] == viewer, "createdAt": row["created_at"],
                 "editedAt": row["edited_at"], "deleted": bool(row["deleted"]),
                 "attachments": attachments, "reactions": reactions, "reply": reply}
@@ -252,8 +260,63 @@ def make_blueprint(data_dir=None):
         name = _name(_json().get("name"))
         token, ident = secrets.token_urlsafe(32), uuid.uuid4().hex
         with database() as conn:
-            conn.execute("INSERT INTO identities VALUES (?,?,?)", (ident, _hash(token), name))
+            conn.execute("INSERT INTO identities(id,token_hash,name) VALUES (?,?,?)", (ident, _hash(token), name))
         return jsonify(token=token, name=name), 201
+
+    @bp.get("/identity")
+    def get_identity():
+        with database() as conn:
+            user = identity(conn)
+            avatar = f"/api/chat/profiles/{user['id']}/avatar?v={user['avatar_version']}" if user["avatar_version"] else None
+            return jsonify(name=user["name"], avatar=avatar)
+
+    @bp.post("/identity/avatar")
+    def upload_avatar():
+        if request.content_length and request.content_length > 3 * 1024 * 1024:
+            raise ChatError("Profile images must be at most 2 MB.", 413)
+        file = request.files.get("file")
+        if not file:
+            raise ChatError("Choose a profile image.")
+        data = file.stream.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
+            raise ChatError("Profile images must be at most 2 MB.", 413)
+        mime = _media_type(data[:32], "")
+        if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            raise ChatError("Use a PNG, JPEG, WebP or GIF image.")
+        filename, version = uuid.uuid4().hex, uuid.uuid4().hex
+        path = root / "avatars" / filename
+        with database() as conn:
+            user = identity(conn)
+            old = user["avatar_file"]
+            try:
+                path.write_bytes(data)
+                conn.execute("UPDATE identities SET avatar_file=?,avatar_mime=?,avatar_version=? WHERE id=?",
+                             (filename, mime, version, user["id"]))
+                conn.commit()
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            if old:
+                (root / "avatars" / old).unlink(missing_ok=True)
+            return jsonify(avatar=f"/api/chat/profiles/{user['id']}/avatar?v={version}")
+
+    @bp.delete("/identity/avatar")
+    def delete_avatar():
+        with database() as conn:
+            user = identity(conn)
+            conn.execute("UPDATE identities SET avatar_file=NULL,avatar_mime=NULL,avatar_version=NULL WHERE id=?", (user["id"],))
+            conn.commit()
+            if user["avatar_file"]:
+                (root / "avatars" / user["avatar_file"]).unlink(missing_ok=True)
+        return jsonify(avatar=None)
+
+    @bp.get("/profiles/<profile_id>/avatar")
+    def profile_avatar(profile_id):
+        with database() as conn:
+            row = conn.execute("SELECT avatar_file,avatar_mime FROM identities WHERE id=?", (profile_id,)).fetchone()
+            if not row or not row["avatar_file"]:
+                raise ChatError("Profile image not found.", 404)
+            return send_file(root / "avatars" / row["avatar_file"], mimetype=row["avatar_mime"])
 
     @bp.put("/identity")
     def update_identity():

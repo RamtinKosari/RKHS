@@ -64,6 +64,19 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
+    def test_profile_avatar(self):
+        image = b"\x89PNG\r\n\x1a\n" + b"test"
+        r = self.client.post(self.base + "/identity/avatar", headers=self.alice, data={"file": (io.BytesIO(image), "avatar.png")})
+        self.assertEqual(r.status_code, 200)
+        avatar = r.json["avatar"]
+        self.assertEqual(self.client.get(avatar).data, image)
+        self.send("public", self.alice, "hello")
+        self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"][0]["avatar"], avatar)
+        self.assertEqual(self.client.post(self.base + "/identity/avatar", headers=self.alice,
+            data={"file": (io.BytesIO(b"<svg/>"), "bad.svg")}).status_code, 400)
+        self.client.delete(self.base + "/identity/avatar", headers=self.alice)
+        self.assertEqual(self.client.get(avatar).status_code, 404)
+
     def test_clear_history_and_remove_reply_previews(self):
         first = self.send("public", self.alice, "secret text").json["message"]["id"]
         self.send("public", self.bob, "reply", replyTo=str(first))

@@ -4,7 +4,7 @@ export type ChatRoom = { id: string; name: string; private: boolean; invite?: st
 export type SavedRoom = { id: string; token: string }
 export type ChatAttachment = { id: string; name: string; mime: string; size: number }
 export type ChatMessage = {
-  id: number; author: string; body: string; mine: boolean; createdAt: string; editedAt: string | null
+  id: number; author: string; avatar?: string | null; body: string; mine: boolean; createdAt: string; editedAt: string | null
   deleted: boolean; attachments: ChatAttachment[]
   reactions: { emoji: string; count: number; mine: boolean }[]
   reply: { id: number; author: string; body: string } | null

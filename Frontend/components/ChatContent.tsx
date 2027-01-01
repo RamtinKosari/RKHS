@@ -75,6 +75,14 @@ function Attachment({ item, room, token }: { item: ChatAttachment; room: string;
   </div>
 }
 
+function Avatar({ name, src }: { name: string; src?: string | null }) {
+  const [failed, setFailed] = useState(false)
+  return <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-sm font-semibold text-muted-foreground">
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    {src && !failed ? <img src={src} alt="" className="size-full object-cover" onError={() => setFailed(true)} /> : name.slice(0, 1).toUpperCase()}
+  </div>
+}
+
 function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onReact }: {
   message: ChatMessage; room: string; token?: string; onReply: (m: ChatMessage) => void
   onEdit: (m: ChatMessage) => void; onDelete: (m: ChatMessage) => void; onReact: (m: ChatMessage, emoji: string) => void
@@ -82,9 +90,7 @@ function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onRea
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
   const date = new Date(m.createdAt)
   return <article className={cn("group flex gap-3", m.mine && "flex-row-reverse")}>
-    <div className={cn("flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold", m.mine ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
-      {m.author.slice(0, 1).toUpperCase()}
-    </div>
+    <Avatar name={m.author} src={m.avatar} />
     <div className={cn("min-w-0 max-w-[85%] space-y-1", m.mine && "flex flex-col items-end")}>
       <div className="flex flex-wrap items-baseline gap-2 text-xs">
         <span className="font-semibold">{m.author}</span><time dateTime={m.createdAt} className="text-muted-foreground">{date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
@@ -120,6 +126,8 @@ export default function ChatContent() {
   const identityRef = useRef("")
   const creatingIdentity = useRef<Promise<string> | null>(null)
   const [name, setName] = useState("Guest")
+  const [avatar, setAvatar] = useState<string | null>(null)
+  const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const [savedRooms, setSavedRooms] = useState<SavedRoom[]>([])
   const [rooms, setRooms] = useState<ChatRoom[]>([PUBLIC_ROOM])
   const [active, setActive] = useState(PUBLIC_ROOM.id)
@@ -178,6 +186,10 @@ export default function ChatContent() {
     void restore()
     return () => { cancelled = true }
   }, [])
+  useEffect(() => {
+    if (!identity) return
+    chatRequest<{ avatar: string | null }>("/identity", { identity }).then((r) => setAvatar(r.avatar)).catch(() => {})
+  }, [identity])
   useEffect(() => {
     if (!ready) return
     try { localStorage.setItem(CHAT_STORAGE, JSON.stringify({ identity, name, rooms: savedRooms })) } catch { /* storage unavailable */ }
@@ -265,7 +277,7 @@ export default function ChatContent() {
     setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
   }
   function openDialog(d: Dialog) {
-    setFieldName(d === "name" ? name : ""); setPassword(""); setInvite(""); setCopied(false); setError(""); setDialog(d)
+    setFieldName(d === "name" ? name : ""); setPassword(""); setInvite(""); setCopied(false); setAvatarFile(null); setError(""); setDialog(d)
   }
   const closeDialog = useCallback(() => setDialog(null), [])
   async function submitDialog(e: FormEvent) {
@@ -275,6 +287,11 @@ export default function ChatContent() {
       if (dialog === "name") {
         await chatRequest("/identity", { method: "PUT", identity: auth, json: { name: fieldName.trim() } })
         setName(fieldName.trim())
+        if (avatarFile) {
+          const form = new FormData(); form.set("file", avatarFile)
+          const profile = await chatRequest<{ avatar: string }>("/identity/avatar", { method: "POST", identity: auth, form, direct: true })
+          setAvatar(profile.avatar)
+        }
       } else if (dialog === "password") {
         const result = await chatRequest<{ room: ChatRoom }>(roomPath(active) + "/password", {
           method: "POST", identity: auth, token, json: { password },
@@ -292,6 +309,13 @@ export default function ChatContent() {
       }
       setDialog(null)
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save chat settings.") } finally { setBusy(false) }
+  }
+  async function removeAvatar() {
+    setBusy(true); setError("")
+    try {
+      if (identityRef.current) await chatRequest("/identity/avatar", { method: "DELETE", identity: identityRef.current })
+      setAvatar(null); setAvatarFile(null)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not remove profile image.") } finally { setBusy(false) }
   }
   async function leave() {
     if (!token || !window.confirm("Leave this private group? You will need its invite and password to rejoin.")) return
@@ -470,6 +494,16 @@ export default function ChatContent() {
       </div> : <form onSubmit={(e) => void submitDialog(e)} className="space-y-3">
         {(dialog === "create" || dialog === "name") && <label className="block space-y-1 text-sm"><span>{dialog === "name" ? "Your name" : "Group name"}</span>
           <Input autoFocus required maxLength={dialog === "name" ? 32 : 64} value={fieldName} onChange={(e) => setFieldName(e.target.value)} /></label>}
+        {dialog === "name" && <div className="space-y-2">
+          <Avatar name={name} src={avatar} />
+          <label className="block space-y-1 text-sm"><span>Profile image (PNG, JPEG, WebP or GIF, up to 2 MB)</span>
+            <Input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (f && f.size > 2 * 1024 * 1024) { setError("Profile image must be at most 2 MB."); e.target.value = ""; return }
+              setAvatarFile(f || null)
+            }} /></label>
+          {avatar && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void removeAvatar()}>Remove profile image</Button>}
+        </div>}
         {dialog === "join" && <label className="block space-y-1 text-sm"><span>Invite code</span>
           <Input autoFocus required maxLength={128} value={invite} onChange={(e) => setInvite(e.target.value)} /></label>}
         {dialog !== "name" && <label className="block space-y-1 text-sm"><span>Group password</span>
