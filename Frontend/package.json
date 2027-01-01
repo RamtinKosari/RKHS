@@ -12,6 +12,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "diff": "^8.0.4",
+    "highlight.js": "^11.13.0",
     "hls.js": "^1.5.20",
     "js-yaml": "^4.3.3",
     "lucide-react": "^1.28.0",
