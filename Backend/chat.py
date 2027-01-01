@@ -176,10 +176,12 @@ def make_blueprint(data_dir=None):
                         (root / "chat.sqlite3").chmod(0o600)
                     finally:
                         conn.close()
+                    admin_token()
                     initialized = True
         conn = sqlite3.connect(root / "chat.sqlite3", timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA secure_delete=ON")
         try:
             yield conn
             conn.commit()
@@ -467,9 +469,7 @@ def make_blueprint(data_dir=None):
             room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
             if room["owner_id"] != user["id"]:
                 raise ChatError("Only the group creator can change its password.", 403)
-            crypto = _crypto_config(data.get("crypto")) if room["crypto_json"] else None
-            if not room["crypto_json"] and data.get("crypto"):
-                raise ChatError("Create a new encrypted group to protect future messages.")
+            crypto = _crypto_config(data.get("crypto")) if room["crypto_json"] or data.get("crypto") else None
             invite = secrets.token_urlsafe(24)
             conn.execute("UPDATE rooms SET password_hash=?, invite=?, crypto_json=? WHERE id=?",
                          (generate_password_hash(password), invite, crypto, room_id))
@@ -622,6 +622,8 @@ def make_blueprint(data_dir=None):
             row = conn.execute("SELECT * FROM messages WHERE id=? AND room_id=? AND deleted=0", (mid, room_id)).fetchone()
             if not row or row["author_id"] != user["id"]:
                 raise ChatError("You can only edit your own messages.", 403)
+            if room.get("crypto") and not row["body"].startswith("enc1:"):
+                raise ChatError("Legacy messages cannot be edited in an encrypted room.")
             if not body and not conn.execute("SELECT 1 FROM attachments WHERE message_id=?", (mid,)).fetchone():
                 raise ChatError("A message needs text or an attachment.")
             conn.execute("UPDATE messages SET body=?,edited_at=? WHERE id=?", (body, _now(), mid))

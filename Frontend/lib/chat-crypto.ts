@@ -71,6 +71,7 @@ export async function decryptFile(room: string, ring: Keyring, item: ChatAttachm
   return new Blob([data as Uint8Array<ArrayBuffer>], { type: item.mime })
 }
 export async function decryptMessage(room: string, ring: Keyring, message: ChatMessage): Promise<ChatMessage> {
+  if (!message.body.startsWith("enc1:")) return { ...message, legacy: true }
   try {
     const match = /^enc1:([a-f0-9]{32}):(.+)$/.exec(message.body)
     if (!match || !ring.keys[match[1]]) throw new Error()

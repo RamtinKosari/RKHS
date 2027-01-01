@@ -11,7 +11,7 @@ import { createCrypto, decryptFile, decryptMessage, encryptFile, encryptText, ne
 import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
 
 type Saved = { identity?: string; name?: string; rooms?: SavedRoom[] }
-type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | "unlock" | null
+type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | "unlock" | "upgrade" | null
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`
 
 function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
@@ -150,6 +150,7 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
     <div className={cn("min-w-0 max-w-[85%] space-y-1", m.mine && "flex flex-col items-end")}>
       <div className="flex flex-wrap items-baseline gap-2 text-xs">
         <span className="font-semibold">{m.author}</span><time dateTime={m.createdAt} className="text-muted-foreground">{date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
+        {m.legacy && <span className="text-amber-500">Legacy · server-readable</span>}
         {m.editedAt && !m.deleted && <span className="text-muted-foreground">edited</span>}
       </div>
       <div className={cn("space-y-2 rounded-2xl px-3.5 py-2.5", m.mine ? "rounded-tr-sm bg-primary/10" : "rounded-tl-sm bg-muted", m.deleted && "italic text-muted-foreground")}>
@@ -173,7 +174,7 @@ function MessageCard({ message: m, room, token, ring, ensureIdentity, onReply, o
           {m.body && <button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" disabled={!!ring}
             title={ring ? "Server translation cannot access encrypted messages." : undefined}
             onClick={() => { setTranslate(!translate); setMenu(null) }}><Languages className="size-4" /> {translate ? "Hide translation" : "Translate"}</button>}
-          {m.mine && <><button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onEdit(m); setMenu(null) }}><Pencil className="size-4" /> Edit</button>
+          {m.mine && <>{!m.legacy && <button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onEdit(m); setMenu(null) }}><Pencil className="size-4" /> Edit</button>}
             <button className="flex w-full items-center gap-2 rounded p-2 text-sm text-destructive hover:bg-muted" onClick={() => { onDelete(m); setMenu(null) }}><Trash2 className="size-4" /> Delete</button></>}
         </div>}
       </div>}
@@ -342,7 +343,7 @@ export default function ChatContent() {
     if (id === active) return
     stick.current = true; lastId.current = 0; activeRef.current = id
     const next = rooms.find((r) => r.id === id)
-    if (next?.crypto && !rings[id]) setDialog("unlock")
+    if (next?.crypto && !rings[id]) { setPassword(""); setDialog("unlock") }
     setConnectionError(""); setActive(id); setMessages([]); setMore(false); setLoading(true); setUnread(false)
     setBody(""); setFiles([]); setVoiceInfo(new Map()); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
   }
@@ -366,8 +367,8 @@ export default function ChatContent() {
         if (!room.crypto) throw new Error("This room has no encryption configuration.")
         const unlocked = await unlockCrypto(password, room.crypto)
         setRings((p) => ({ ...p, [active]: unlocked })); setPassword(""); setDialog(null); return
-      } else if (dialog === "password") {
-        const next = room.crypto && ring ? await createCrypto(password, ring) : null
+      } else if (dialog === "password" || dialog === "upgrade") {
+        const next = dialog === "upgrade" ? await createCrypto(password) : room.crypto && ring ? await createCrypto(password, ring) : null
         const result = await chatRequest<{ room: ChatRoom }>(roomPath(active) + "/password", {
           method: "POST", identity: auth, token, json: next ? { password: next.proof, crypto: next.crypto } : { password },
         })
@@ -601,7 +602,7 @@ export default function ChatContent() {
         </form>
       </section>
     </div>
-    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : dialog === "unlock" ? "Unlock encrypted room" : "Private group info"} close={closeDialog}>
+    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : dialog === "unlock" ? "Unlock encrypted room" : dialog === "upgrade" ? "Enable encryption" : "Private group info"} close={closeDialog}>
       {dialog === "clear" ? <form className="space-y-3" onSubmit={(e) => void clearHistory(e)}>
         <p className="text-sm text-destructive">Permanently remove every message and attachment in this room for everyone.</p>
         {!room.private && <label className="block space-y-1 text-sm"><span>Server chat admin token</span>
@@ -614,6 +615,7 @@ export default function ChatContent() {
         <p className="font-medium">{room.name}</p><p className="text-sm text-muted-foreground">Share this invite code and the group password with the people you want to join.</p>
         <Input id="chat-invite" readOnly value={room.invite || ""} onFocus={(e) => e.target.select()} />
         <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copyInvite()}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy invite"}</Button>
+          {room.owner && !room.crypto && <Button variant="outline" onClick={() => openDialog("upgrade")}><LockKeyhole /> Enable encryption</Button>}
           {room.owner && <Button variant="outline" onClick={() => openDialog("password")}><LockKeyhole /> Change password</Button>}
           <Button variant="destructive" disabled={busy} onClick={() => void leave()}><LogOut /> Leave group</Button></div>
       </div> : <form onSubmit={(e) => void submitDialog(e)} className="space-y-3">
@@ -635,9 +637,10 @@ export default function ChatContent() {
           <Input required type="password" autoComplete={dialog === "create" ? "new-password" : "current-password"} minLength={8} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
         {dialog === "password" && <p className="text-sm text-muted-foreground">Changing the password creates a new invite and revokes other sessions. Share the new invite and password with members you want to keep.</p>}
         {dialog === "create" && <p className="text-xs text-muted-foreground">New groups encrypt messages and files in your browser. Use a strong password and HTTPS.</p>}
+        {dialog === "upgrade" && <p className="text-sm text-amber-500">New messages will be encrypted. Existing history and previously stored copies remain server-readable. Other members must rejoin with the new invite and password.</p>}
         {dialog === "unlock" && <p className="text-xs text-muted-foreground">Your password unlocks the room key locally. It is not sent to the server.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={busy}>{dialog === "create" ? "Create group" : dialog === "join" ? "Join group" : dialog === "password" ? "Change password" : dialog === "unlock" ? "Unlock" : "Save name"}</Button>
+        <Button type="submit" disabled={busy}>{dialog === "create" ? "Create group" : dialog === "join" ? "Join group" : dialog === "password" ? "Change password" : dialog === "unlock" ? "Unlock" : dialog === "upgrade" ? "Enable encryption" : "Save name"}</Button>
       </form>}
       {dialog === "info" && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </Modal>}

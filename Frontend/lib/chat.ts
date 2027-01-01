@@ -6,7 +6,7 @@ export type SavedRoom = { id: string; token: string }
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; secret?: FileSecret; kind?: "voice" | null; duration?: number | null; waveform?: number[] | null }
 export type ChatMessage = {
   id: number; author: string; avatar?: string | null; body: string; mine: boolean; createdAt: string; editedAt: string | null
-  deleted: boolean; attachments: ChatAttachment[]
+  deleted: boolean; legacy?: boolean; attachments: ChatAttachment[]
   reactions: { emoji: string; count: number; mine: boolean }[]
   reply: { id: number; author: string; body: string } | null
 }

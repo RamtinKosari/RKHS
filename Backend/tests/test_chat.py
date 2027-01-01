@@ -112,6 +112,18 @@ class ChatTests(unittest.TestCase):
         self.send(room["id"], alice, "private")
         self.assertEqual(self.client.delete(self.base + "/rooms/" + room["id"] + "/history", headers=alice).status_code, 200)
 
+    def test_upgrade_legacy_group(self):
+        room, alice = self.group()
+        self.send(room["id"], alice, "old plaintext")
+        config = {"version": 1, "salt": base64.b64encode(b"s" * 16).decode(),
+                  "envelope": base64.b64encode(b"e" * 48).decode()}
+        r = self.client.post(self.base + "/rooms/" + room["id"] + "/password", headers=alice,
+                             json={"password": "new-proof", "crypto": config})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json["room"]["crypto"], config)
+        self.assertEqual(self.send(room["id"], alice, "new plaintext").status_code, 400)
+        self.assertEqual(self.client.get(self.base + "/rooms/" + room["id"] + "/messages", headers=alice).json["messages"][0]["body"], "old plaintext")
+
     def test_owner_can_rotate_password_and_revoke_other_sessions(self):
         room, alice = self.group()
         joined = self.client.post(self.base + "/groups/join", headers=self.bob,
