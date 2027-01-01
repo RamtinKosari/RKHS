@@ -174,7 +174,7 @@ def date_stamp(value):
                 return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
             except (ValueError, TypeError, OverflowError):
                 pass
-    return time.time()
+    return None
 
 
 def safe_xml(data):
@@ -198,6 +198,55 @@ def local(tag):
     return tag.rsplit("}", 1)[-1].lower()
 
 
+class ImageLink(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.url = ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img" and not self.url:
+            data = dict(attrs)
+            self.url = data.get("src") or data.get("data-src") or ""
+
+
+class PageImage(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.candidates = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and (attrs.get("property") or attrs.get("name") or "").lower() in (
+                "og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"):
+            self.candidates.append(attrs.get("content") or "")
+        if tag == "link" and "image_src" in (attrs.get("rel") or "").lower().split():
+            self.candidates.append(attrs.get("href") or "")
+
+
+def image_link(value, base):
+    if not value:
+        return ""
+    try:
+        return canonical_url(urljoin(base, str(value)))
+    except ValueError:
+        return ""
+
+
+def feed_image(entry, fields, base):
+    candidates = []
+    for node in entry.iter():
+        tag = local(node.tag)
+        mime = node.get("type", "").lower()
+        if tag == "thumbnail" or tag == "imageurl" or tag == "img" or (tag in ("content", "enclosure") and
+                (mime.startswith("image/") or node.get("medium") == "image")):
+            candidates.append(node.get("url") or node.get("href") or node.get("src") or node.get("data-src") or node.text or "")
+    for key in ("description", "summary", "encoded", "content"):
+        parser = ImageLink()
+        parser.feed(fields.get(key) or "")
+        candidates.append(parser.url)
+    return next((url for value in candidates if (url := image_link(value, base))), "")
+
+
 def parse_feed(data, kind, base):
     if kind == "hf_papers":
         rows = json.loads(data)
@@ -212,8 +261,11 @@ def parse_feed(data, kind, base):
             result.append(dict(title=plain(row.get("title") or paper.get("title")),
                                url="https://huggingface.co/papers/" + str(ident),
                                summary=plain(row.get("summary") or paper.get("summary")),
-                               published=date_stamp(row.get("publishedAt") or paper.get("publishedAt")),
-                               score=max(0, int(paper.get("upvotes") or 0))))
+                               published=date_stamp(row.get("publishedAt") or paper.get("publishedAt")) or time.time(),
+                               score=max(0, int(paper.get("upvotes") or 0)),
+                               image_url=image_link(row.get("thumbnail"), base), venue="arXiv",
+                               authors=", ".join(str(a.get("name", "")) for a in paper.get("authors", []) if isinstance(a, dict) and a.get("name"))[:1000],
+                               date_inferred=date_stamp(row.get("publishedAt") or paper.get("publishedAt")) is None))
         return result
     root = safe_xml(data)
     result = []
@@ -236,8 +288,12 @@ def parse_feed(data, kind, base):
             continue
         result.append(dict(title=plain(fields["title"])[:500], url=url,
                            summary=plain(fields.get("description") or fields.get("summary") or fields.get("encoded") or fields.get("content"))[:30000],
-                           published=date_stamp(fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")),
-                           score=None))
+                           published=date_stamp(fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")) or time.time(),
+                           score=None, image_url=feed_image(entry, fields, base),
+                           venue=(fields.get("journal_ref") or fields.get("publicationname") or
+                                  ("arXiv" if "arxiv.org" in (urlsplit(base).hostname or "") else ""))[:200],
+                           authors=(fields.get("creator") or fields.get("author") or "")[:1000],
+                           date_inferred=date_stamp(fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")) is None))
         if len(result) >= 500:
             break
     return result
@@ -252,6 +308,39 @@ def matches(text, keywords, exclude):
     return any(found(k) for k in keywords) and not any(found(k) for k in exclude)
 
 
+STOP_WORDS = set("about after also and are been being could from have into more news papers research that their them then these this through using want what when where which with would looking interested show find read recent latest studies study".split())
+
+
+def topic_matches(text, topic, venue):
+    venues = json.loads(topic["venues"])
+    if venues and not any(v.casefold() in venue.casefold() for v in venues):
+        return False
+    if any(matches(text, [term], []) for term in json.loads(topic["exclude"])):
+        return False
+    keywords = json.loads(topic["keywords"])
+    hits = [matches(text, [term], []) for term in keywords]
+    explicit = bool(hits) and (all(hits) if topic["match_mode"] == "all" else any(hits))
+    if explicit:
+        return True
+    # Plain-language interests use a transparent local word match.
+    words = list(dict.fromkeys(w.casefold() for w in re.findall(r"[^\W\d_]{4,}", topic["description"]) if w.casefold() not in STOP_WORDS))[:20]
+    if words and sum(matches(text, [w], []) for w in words) >= min(2, len(words)):
+        return True
+    return bool(venues) and not keywords and not words
+
+
+def image_mime(data):
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("Unsupported image format.")
+
+
 class News:
     def __init__(self, path=None, on_match=None):
         self.path = Path(path or os.environ.get("RKHS_NEWS_DB") or Path(__file__).resolve().parents[1] / ".local/news/news.sqlite3")
@@ -260,6 +349,7 @@ class News:
         self.start_lock = threading.Lock()
         self.worker = None
         self.wake = threading.Event()
+        self.image_slots = threading.BoundedSemaphore(4)
 
     @contextlib.contextmanager
     def connect(self):
@@ -286,12 +376,40 @@ class News:
             CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
             CREATE TABLE IF NOT EXISTS collection_items(collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
                 article_id TEXT REFERENCES articles(id) ON DELETE CASCADE, PRIMARY KEY(collection_id, article_id));
+            CREATE TABLE IF NOT EXISTS news_images(article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+                mime TEXT, data BLOB, attempted REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS reading(id INTEGER PRIMARY KEY, article_id TEXT REFERENCES articles(id) ON DELETE CASCADE,
                 started REAL NOT NULL, seconds INTEGER NOT NULL);
             """)
-            if db.execute("INSERT OR IGNORE INTO meta VALUES ('seeded','1')").rowcount:
+            # Add columns in place for libraries created by v9.0.
+            additions = {
+                "feeds": {"category": "TEXT NOT NULL DEFAULT 'technology'", "default_venue": "TEXT NOT NULL DEFAULT ''"},
+                "articles": {"category": "TEXT NOT NULL DEFAULT 'technology'", "image_url": "TEXT NOT NULL DEFAULT ''",
+                             "venue": "TEXT NOT NULL DEFAULT ''", "authors": "TEXT NOT NULL DEFAULT ''",
+                             "date_inferred": "INTEGER NOT NULL DEFAULT 0", "venue_edited": "INTEGER NOT NULL DEFAULT 0"},
+                "topics": {"scope": "TEXT NOT NULL DEFAULT 'all'", "description": "TEXT NOT NULL DEFAULT ''",
+                           "match_mode": "TEXT NOT NULL DEFAULT 'any'", "venues": "TEXT NOT NULL DEFAULT '[]'"},
+            }
+            if any(set(columns) - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                   for table, columns in additions.items()):
+                db.execute("BEGIN IMMEDIATE")
+            for table, columns in additions.items():
+                existing = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                for name, definition in columns.items():
+                    if name not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                        if table == "feeds" and name == "category":
+                            db.execute("UPDATE feeds SET category='paper' WHERE kind='hf_papers' OR url LIKE '%arxiv.org/%'")
+                        if table == "articles" and name == "category":
+                            db.execute("UPDATE articles SET category=coalesce((SELECT category FROM feeds WHERE feeds.id=articles.feed_id),'technology')")
+                        if table == "articles" and name == "venue":
+                            db.execute("""UPDATE articles SET venue='arXiv' WHERE feed_id IN
+                                (SELECT id FROM feeds WHERE kind='hf_papers' OR url LIKE '%arxiv.org/%')""")
+            if not db.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() and db.execute(
+                    "INSERT OR IGNORE INTO meta VALUES ('seeded','1')").rowcount:
                 for name, url, kind in FEEDS:
-                    db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval) VALUES (?,?,?,1,60)", (name, url, kind))
+                    category = "paper" if kind == "hf_papers" or "arxiv.org/" in url else "technology"
+                    db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,?)", (name, url, kind, category))
                 for name, color, keywords in TOPICS:
                     db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert) VALUES (?,?,?,?,1,0)",
                                (name, color, json.dumps(keywords), "[]"))
@@ -306,14 +424,16 @@ class News:
     def rebuild_topics(self, db):
         db.execute("DELETE FROM article_topics")
         topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
-        for a in db.execute("SELECT id,title,summary FROM articles").fetchall():
-            self.match_article(db, a["id"], a["title"] + " " + a["summary"], topics)
+        for a in db.execute("SELECT id,title,summary,category,venue FROM articles").fetchall():
+            self.match_article(db, a["id"], a["title"] + " " + a["summary"], topics, a["category"], a["venue"])
 
     @staticmethod
-    def match_article(db, ident, text, topics):
+    def match_article(db, ident, text, topics, category, venue):
         result = []
         for topic in topics:
-            if matches(text, json.loads(topic["keywords"]), json.loads(topic["exclude"])):
+            if topic["scope"] not in ("all", category):
+                continue
+            if topic_matches(text, topic, venue):
                 db.execute("INSERT OR IGNORE INTO article_topics VALUES (?,?)", (ident, topic["id"]))
                 result.append(topic)
         return result
@@ -337,15 +457,28 @@ class News:
                         topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
                         for item in items:
                             ident = hashlib.sha256(item["url"].encode()).hexdigest()[:32]
-                            exists = db.execute("SELECT 1 FROM articles WHERE id=?", (ident,)).fetchone()
+                            exists = db.execute("SELECT venue FROM articles WHERE id=?", (ident,)).fetchone()
                             if exists:
-                                db.execute("UPDATE articles SET score=? WHERE id=?", (item["score"], ident))
+                                db.execute("""UPDATE articles SET score=coalesce(?,score),
+                                    image_url=CASE WHEN image_url='' THEN ? ELSE image_url END,
+                                    venue=CASE WHEN venue='' AND venue_edited=0 THEN ? ELSE venue END,
+                                    authors=CASE WHEN authors='' THEN ? ELSE authors END,
+                                    date_inferred=?
+                                    WHERE id=?""", (item["score"], item["image_url"], item["venue"] or feed["default_venue"],
+                                                      item["authors"], int(item["date_inferred"]), ident))
+                                if not exists["venue"]:
+                                    updated = db.execute("SELECT title,summary,category,venue FROM articles WHERE id=?", (ident,)).fetchone()
+                                    db.execute("DELETE FROM article_topics WHERE article_id=?", (ident,))
+                                    self.match_article(db, ident, updated["title"] + " " + updated["summary"], topics,
+                                                       updated["category"], updated["venue"])
                                 continue
-                            db.execute("""INSERT OR IGNORE INTO articles(id,feed_id,source,title,url,summary,published,score,added)
-                                          VALUES (?,?,?,?,?,?,?,?,?)""",
+                            db.execute("""INSERT OR IGNORE INTO articles(id,feed_id,source,title,url,summary,published,score,added,
+                                          category,image_url,venue,authors,date_inferred)
+                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                        (ident, feed["id"], feed["name"], item["title"][:500], item["url"],
-                                        item["summary"][:30000], item["published"], item["score"], now))
-                            matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics)
+                                        item["summary"][:30000], item["published"], item["score"], now, feed["category"],
+                                        item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"])))
+                            matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics, feed["category"], item["venue"] or feed["default_venue"])
                             if feed["last_success"]:
                                 for topic in matched:
                                     notifications.append(dict(id=ident, title=item["title"], source=feed["name"],
@@ -432,7 +565,7 @@ def as_bool(value):
 
 def topic_json(row):
     d = dict(row)
-    for k in ("keywords", "exclude"):
+    for k in ("keywords", "exclude", "venues"):
         d[k] = json.loads(d[k])
     for k in ("enabled", "alert"):
         d[k] = bool(d[k])
@@ -510,8 +643,10 @@ def make_blueprint(news):
                 coalesce(sum(saved),0) AS saved, coalesce(sum(favorite),0) AS favorites,
                 coalesce(sum(body<>''),0) AS cached FROM articles""").fetchone())
             settings = db.execute("SELECT value FROM meta WHERE key='retention_days'").fetchone()
-            return jsonify(feeds=feeds, topics=topics, collections=collections, counts=counts,
-                           retention_days=int(settings[0]) if settings else 0)
+            venues = [r[0] for r in db.execute("SELECT DISTINCT venue FROM articles WHERE category='paper' AND venue<>'' ORDER BY venue")]
+            images = db.execute("SELECT value FROM meta WHERE key='show_images'").fetchone()
+            return jsonify(feeds=feeds, topics=topics, collections=collections, counts=counts, venues=venues,
+                           show_images=not images or images[0] != "0", retention_days=int(settings[0]) if settings else 0)
 
     @bp.get("/articles")
     def articles():
@@ -528,6 +663,25 @@ def make_blueprint(news):
             conditions.append("a.body<>''")
         elif view != "all":
             raise ValueError("Unknown article view.")
+        category = request.args.get("category", "all")
+        if category not in ("all", "paper", "technology"):
+            raise ValueError("Invalid news category.")
+        if category != "all":
+            conditions.append("a.category=?")
+            args.append(category)
+        venue = request.args.get("venue", "")
+        if venue:
+            conditions.append("a.venue=?")
+            args.append(venue[:200])
+        if request.args.get("since"):
+            try:
+                since = float(request.args["since"])
+                if not 0 <= since <= time.time() + 86400:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Invalid start time.")
+            conditions.append("a.published>=?")
+            args.append(since)
         if q:
             conditions.append("(instr(lower(a.title),lower(?)) OR instr(lower(a.summary),lower(?)) OR instr(lower(a.source),lower(?)))")
             args.extend([q] * 3)
@@ -578,6 +732,9 @@ def make_blueprint(news):
         for key in ("saved", "favorite", "read"):
             if key in data:
                 updates["is_read" if key == "read" else key] = as_bool(data[key])
+        if "venue" in data:
+            updates["venue"] = text_field(data["venue"], "Journal or venue", 200, False)
+            updates["venue_edited"] = 1
         if "note" in data:
             updates["note"] = text_field(data["note"], "Note", 30000, False)
         if "highlights" in data:
@@ -604,7 +761,50 @@ def make_blueprint(news):
                     raise ValueError("Highlights cannot overlap.")
             if updates:
                 db.execute("UPDATE articles SET " + ",".join(k + "=?" for k in updates) + " WHERE id=?", [*updates.values(), ident])
+            if "venue" in updates:
+                current = row_or_404(db, "articles", ident)
+                db.execute("DELETE FROM article_topics WHERE article_id=?", (ident,))
+                topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
+                news.match_article(db, ident, current["title"] + " " + current["summary"], topics, current["category"], current["venue"])
             return jsonify(article=article_json(db, row_or_404(db, "articles", ident), True))
+
+    @bp.get("/articles/<ident>/image")
+    def article_image(ident):
+        with news.connect() as db:
+            row = row_or_404(db, "articles", ident)
+            enabled = db.execute("SELECT value FROM meta WHERE key='show_images'").fetchone()
+            if enabled and enabled[0] == "0":
+                return jsonify(error="Images are disabled."), 404
+            url, page = row["image_url"], row["url"] if row["category"] == "technology" else ""
+            cached = db.execute("SELECT * FROM news_images WHERE article_id=?", (ident,)).fetchone()
+            if cached and cached["data"]:
+                return Response(cached["data"], mimetype=cached["mime"], headers={
+                    "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+            if (not url and not page) or (cached and time.time() - cached["attempted"] < 3600):
+                return jsonify(error="Image unavailable."), 404
+        try:
+            with news.image_slots:
+                if not url:
+                    html, content_type, _, final = public_fetch(page)
+                    if "html" not in content_type.lower():
+                        raise ValueError("No article page.")
+                    parser = PageImage()
+                    parser.feed(html.decode("utf-8", errors="replace"))
+                    url = next((u for candidate in parser.candidates if (u := image_link(candidate, final))), "")
+                    if not url:
+                        raise ValueError("No publisher image.")
+                data, _, control, _ = public_fetch(url)
+                mime = image_mime(data)
+            if "no-store" not in control.lower():
+                with news.connect() as db:
+                    db.execute("UPDATE articles SET image_url=? WHERE id=? AND image_url=''", (url, ident))
+                    db.execute("INSERT OR REPLACE INTO news_images VALUES (?,?,?,?)", (ident, mime, data, time.time()))
+            return Response(data, mimetype=mime, headers={"Cache-Control": "private, max-age=86400",
+                                                          "X-Content-Type-Options": "nosniff"})
+        except (OSError, ValueError, TimeoutError, http.client.HTTPException):
+            with news.connect() as db:
+                db.execute("INSERT OR REPLACE INTO news_images VALUES (?,NULL,NULL,?)", (ident, time.time()))
+            return jsonify(error="Image unavailable."), 404
 
     @bp.post("/articles/<ident>/cache")
     def cache_article(ident):
@@ -639,8 +839,7 @@ def make_blueprint(news):
     @bp.route("/feeds/<int:ident>", methods=["PUT", "DELETE"])
     def feed(ident=None):
         with news.connect() as db:
-            if ident is not None:
-                row_or_404(db, "feeds", ident)
+            old_feed = row_or_404(db, "feeds", ident) if ident is not None else None
             if request.method == "DELETE":
                 db.execute("DELETE FROM feeds WHERE id=?", (ident,))
                 return jsonify(ok=True)
@@ -652,19 +851,27 @@ def make_blueprint(news):
                 raise ValueError("Unsupported feed type.")
             if kind == "hf_papers" and url != "https://huggingface.co/api/daily_papers":
                 raise ValueError("Daily Papers requires the Hugging Face API URL.")
+            category = data.get("category", "paper" if kind == "hf_papers" or "arxiv.org/" in url else "technology")
+            if category not in ("paper", "technology"):
+                raise ValueError("Invalid news category.")
+            default_venue = text_field(data.get("default_venue", ""), "Default venue", 200, False)
             enabled = as_bool(data.get("enabled", True))
             interval = data.get("interval", 60)
             if type(interval) is not int or not 15 <= interval <= 10080:
                 raise ValueError("Refresh interval must be 15 to 10080 minutes.")
             try:
                 if ident is None:
-                    ident = db.execute("INSERT INTO feeds(name,url,kind,enabled,interval) VALUES (?,?,?,?,?)",
-                                       (name, url, kind, enabled, interval)).lastrowid
+                    ident = db.execute("INSERT INTO feeds(name,url,kind,enabled,interval,category,default_venue) VALUES (?,?,?,?,?,?,?)",
+                                       (name, url, kind, enabled, interval, category, default_venue)).lastrowid
                 else:
-                    db.execute("""UPDATE feeds SET name=?,url=?,kind=?,enabled=?,interval=?,
+                    db.execute("""UPDATE feeds SET name=?,url=?,kind=?,enabled=?,interval=?,category=?,default_venue=?,
                                last_fetch=CASE WHEN url<>? THEN NULL ELSE last_fetch END,
                                last_success=CASE WHEN url<>? THEN NULL ELSE last_success END,error=NULL WHERE id=?""",
-                               (name, url, kind, enabled, interval, url, url, ident))
+                               (name, url, kind, enabled, interval, category, default_venue, url, url, ident))
+                    db.execute("""UPDATE articles SET venue=? WHERE feed_id=? AND venue_edited=0 AND
+                        (venue='' OR venue=?)""", (default_venue, ident, old_feed["default_venue"]))
+                    db.execute("UPDATE articles SET category=? WHERE feed_id=?", (category, ident))
+                    news.rebuild_topics(db)
             except sqlite3.IntegrityError:
                 raise ValueError("This feed URL is already subscribed.")
         news.wake.set()
@@ -696,14 +903,19 @@ def make_blueprint(news):
             if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
                 raise ValueError("Invalid color.")
             keywords, exclude = terms(data.get("keywords", [])), terms(data.get("exclude", []))
-            if not keywords:
-                raise ValueError("At least one keyword is required.")
+            venues = terms(data.get("venues", []))
+            description = text_field(data.get("description", ""), "Interest description", 2000, False)
+            scope, mode = data.get("scope", "all"), data.get("match_mode", "any")
+            if scope not in ("all", "paper", "technology") or mode not in ("any", "all"):
+                raise ValueError("Invalid topic scope or match mode.")
+            if not keywords and not description and not venues:
+                raise ValueError("Add a keyword, an interest description or a venue.")
             values = (name, color, json.dumps(keywords), json.dumps(exclude),
-                      as_bool(data.get("enabled", True)), as_bool(data.get("alert", False)))
+                      as_bool(data.get("enabled", True)), as_bool(data.get("alert", False)), scope, description, mode, json.dumps(venues))
             if ident is None:
-                ident = db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert) VALUES (?,?,?,?,?,?)", values).lastrowid
+                ident = db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert,scope,description,match_mode,venues) VALUES (?,?,?,?,?,?,?,?,?,?)", values).lastrowid
             else:
-                db.execute("UPDATE topics SET name=?,color=?,keywords=?,exclude=?,enabled=?,alert=? WHERE id=?", (*values, ident))
+                db.execute("UPDATE topics SET name=?,color=?,keywords=?,exclude=?,enabled=?,alert=?,scope=?,description=?,match_mode=?,venues=? WHERE id=?", (*values, ident))
             news.rebuild_topics(db)
         return jsonify(id=ident)
 
@@ -766,11 +978,16 @@ def make_blueprint(news):
 
     @bp.put("/settings")
     def settings():
-        days = body().get("retention_days")
-        if type(days) is not int or not 0 <= days <= 3650:
+        data = body()
+        days = data.get("retention_days")
+        if days is not None and (type(days) is not int or not 0 <= days <= 3650):
             raise ValueError("Retention must be 0 to 3650 days.")
+        images = as_bool(data["show_images"]) if "show_images" in data else None
         with news.connect() as db:
-            db.execute("INSERT OR REPLACE INTO meta VALUES ('retention_days',?)", (str(days),))
+            if days is not None:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('retention_days',?)", (str(days),))
+            if images is not None:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('show_images',?)", (str(images),))
         return jsonify(ok=True)
 
     @bp.get("/subscriptions.opml")
@@ -804,8 +1021,9 @@ def make_blueprint(news):
         count = 0
         with news.connect() as db:
             for name, url in entries:
-                count += db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval) VALUES (?,?,'rss',1,60)",
-                                    (name, url)).rowcount
+                category = "paper" if "arxiv.org/" in url else "technology"
+                count += db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,'rss',1,60,?)",
+                                    (name, url, category)).rowcount
         news.wake.set()
         return jsonify(imported=count)
 

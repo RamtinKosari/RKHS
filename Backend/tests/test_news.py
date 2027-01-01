@@ -117,6 +117,72 @@ class NewsTests(unittest.TestCase):
         self.news.prune()
         self.assertEqual(self.client.get(path).status_code, 200)
 
+    def test_categories_dates_venues_and_interest_matching(self):
+        feed = self.client.post(self.base + "/feeds", json=dict(name="Journal", url="https://example.org/journal",
+            kind="rss", category="paper", default_venue="Nature Astronomy", enabled=True, interval=60)).json["id"]
+        with patch("Backend.news.public_fetch", return_value=(rss("Exoplanet atmosphere research"), "text/xml", "", "https://example.org/journal")):
+            self.news.refresh(feed)
+        paper = self.client.get(self.base + "/articles?category=paper").json["items"][0]
+        self.assertEqual(paper["venue"], "Nature Astronomy")
+        self.assertTrue(paper["date_inferred"])
+        self.assertEqual(self.client.get(self.base + "/articles?category=technology").json["total"], 0)
+        self.assertEqual(self.client.get(self.base + "/articles?venue=Nature%20Astronomy").json["total"], 1)
+        self.assertEqual(self.client.get(self.base + "/articles?since=invalid").status_code, 400)
+        topic = dict(name="Exoplanets", scope="paper", description="Exoplanet atmosphere", keywords=[],
+                     venues=["Nature Astronomy"], exclude=[], match_mode="any", enabled=True, alert=False)
+        ident = self.client.post(self.base + "/topics", json=topic).json["id"]
+        article_path = self.base + "/articles/" + paper["id"]
+        self.assertIn(ident, self.client.get(article_path).json["article"]["topic_ids"])
+        self.client.patch(article_path, json={"venue": "Other Journal"})
+        self.assertNotIn(ident, self.client.get(article_path).json["article"]["topic_ids"])
+        self.client.patch(article_path, json={"venue": "Nature Astronomy"})
+        self.assertIn(ident, self.client.get(article_path).json["article"]["topic_ids"])
+        self.client.put(self.base + f"/topics/{ident}", json=dict(topic, scope="technology"))
+        self.assertNotIn(ident, self.client.get(article_path).json["article"]["topic_ids"])
+        self.assertIn("Nature Astronomy", self.client.get(self.base).json["venues"])
+
+    def test_images_and_privacy_setting(self):
+        _, article = self.ingest()
+        path = self.base + "/articles/" + article["id"] + "/image"
+        page = b'<html><meta property="og:image" content="https://example.org/photo.png"></html>'
+        png = b'\x89PNG\r\n\x1a\n' + b'example'
+        with patch("Backend.news.public_fetch", side_effect=[(page, "text/html", "", "https://example.org/0"),
+                                                               (png, "image/png", "", "https://example.org/photo.png")]):
+            response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/png")
+        with patch("Backend.news.public_fetch", side_effect=AssertionError("Should use cache")):
+            self.assertEqual(self.client.get(path).data, png)
+        self.client.put(self.base + "/settings", json={"show_images": False})
+        self.assertFalse(self.client.get(self.base).json["show_images"])
+        self.assertEqual(self.client.get(path).status_code, 404)
+        xml = b'<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>X</title><link>https://example.org/x</link><media:thumbnail url="/image.jpg"/></item></channel></rss>'
+        self.assertEqual(parse_feed(xml, "rss", "https://example.org/feed")[0]["image_url"], "https://example.org/image.jpg")
+
+    def test_upgrade_v90_library(self):
+        import sqlite3
+        path = self.root / "old.db"
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+                CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                INSERT INTO meta VALUES ('seeded','1');
+                CREATE TABLE feeds(id INTEGER PRIMARY KEY,name TEXT,url TEXT,kind TEXT,enabled INTEGER,interval INTEGER,
+                    last_fetch REAL,last_success REAL,error TEXT);
+                INSERT INTO feeds VALUES (1,'arXiv','https://rss.arxiv.org/rss/astro-ph','rss',1,60,NULL,NULL,NULL);
+                CREATE TABLE articles(id TEXT PRIMARY KEY,feed_id INTEGER,source TEXT,title TEXT,url TEXT,summary TEXT,
+                    published REAL,score INTEGER,added REAL,body TEXT DEFAULT '',saved INTEGER DEFAULT 0,
+                    favorite INTEGER DEFAULT 0,is_read INTEGER DEFAULT 0,note TEXT DEFAULT '',highlights TEXT DEFAULT '[]');
+                INSERT INTO articles(id,feed_id,source,title,url,summary,published,added,note)
+                    VALUES ('old',1,'arXiv','Galaxy','https://example.org/old','Text',1,1,'My note');
+                CREATE TABLE topics(id INTEGER PRIMARY KEY,name TEXT,color TEXT,keywords TEXT,exclude TEXT,enabled INTEGER,alert INTEGER);
+            """)
+        upgraded = News(path)
+        with upgraded.connect() as db:
+            row = db.execute("SELECT category,venue,note FROM articles WHERE id='old'").fetchone()
+            self.assertEqual(tuple(row), ("paper", "arXiv", "My note"))
+        with upgraded.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM articles").fetchone()[0], 1)
+
     def test_topics_opml_and_automation(self):
         _, article = self.ingest()
         topic = dict(name="Research", color="#123456", keywords=["TinyASR"], exclude=[], enabled=True, alert=True)
