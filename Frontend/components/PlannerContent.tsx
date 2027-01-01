@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Bell, BookOpen, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Columns3, FileText, GraduationCap, ListChecks, Play, Plus, Square, Timer, Trash2 } from "lucide-react"
@@ -13,6 +13,10 @@ import type { BookItem } from "@/lib/bookshelf-types"
 import { addDays, dayKey, duration, localStamp, midnight, plannerApi, weekStart, type Entry, type PlannerKind, type PlannerItem, type PlannerLink, type PlannerStatus, type Session } from "@/lib/planner"
 import PlannerEditor from "./planner/PlannerEditor"
 import PlannerStats from "./planner/PlannerStats"
+
+const subscribeToBrowser = () => () => {}
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+const browserPermission = () => "Notification" in window ? Notification.permission : "unsupported"
 
 type View = "day" | "week" | "month" | "board" | "study" | "stats"
 const columns: { id: PlannerStatus; label: string }[] = [
@@ -57,27 +61,24 @@ function titleFor(date: Date, view: View) {
 export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string) => void }) {
   const [view, setView] = useState<View>("week")
   const [date, setDate] = useState(() => new Date())
-  const [zone, setZone] = useState("UTC")
+  const zone = useSyncExternalStore(subscribeToBrowser, browserZone, () => "UTC")
   const [items, setItems] = useState<PlannerItem[]>([])
   const [entries, setEntries] = useState<Entry[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [books, setBooks] = useState<BookItem[]>([])
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState("")
-  const [loading, setLoading] = useState(true)
+  const [loadedKey, setLoadedKey] = useState("")
   const [editor, setEditor] = useState<{ item: PlannerItem | null; day: Date; kind?: PlannerKind } | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [timerLabel, setTimerLabel] = useState("")
   const [manualOpen, setManualOpen] = useState(false)
   const [note, setNote] = useState<{ title: string; content: string } | null>(null)
   const [noteLoading, setNoteLoading] = useState(false)
-  const [notificationState, setNotificationState] = useState("default")
+  const permission = useSyncExternalStore(subscribeToBrowser, browserPermission, () => "default")
+  const [permissionOverride, setPermissionOverride] = useState<string | null>(null)
+  const notificationState = permissionOverride ?? permission
   const refresh = useCallback(() => setRevision(n => n + 1), [])
-  useEffect(() => {
-    setZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")
-    if ("Notification" in window) setNotificationState(Notification.permission)
-    else setNotificationState("unsupported")
-  }, [])
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), sessions.some(s => s.stopped === null) ? 1000 : 30000)
     return () => window.clearInterval(tick)
@@ -93,19 +94,20 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
   }, [])
   const [first, last] = useMemo(() => rangeFor(date, view), [date, view])
   const firstKey = dayKey(first), lastKey = dayKey(last)
+  const requestKey = `${firstKey}:${lastKey}:${zone}:${revision}`
+  const loading = loadedKey !== requestKey
   useEffect(() => {
     let alive = true
-    setLoading(true); setError("")
     const query = new URLSearchParams({ start: firstKey, end: lastKey, timezone: zone })
     Promise.all([
       plannerApi<{ items: PlannerItem[]; entries: Entry[] }>(`/calendar?${query}`),
       plannerApi<{ sessions: Session[] }>("/sessions"),
     ]).then(([calendar, timers]) => {
-      if (alive) { setItems(calendar.items); setEntries(calendar.entries); setSessions(timers.sessions) }
+      if (alive) { setItems(calendar.items); setEntries(calendar.entries); setSessions(timers.sessions); setError("") }
     }).catch((err: unknown) => { if (alive) setError(err instanceof Error ? err.message : "Could not load planner") })
-      .finally(() => { if (alive) setLoading(false) })
+      .finally(() => { if (alive) setLoadedKey(requestKey) })
     return () => { alive = false }
-  }, [firstKey, lastKey, zone, revision])
+  }, [firstKey, lastKey, zone, requestKey])
   const active = sessions.find(s => s.stopped === null)
   const days = useMemo(() => Array.from({ length: Math.round((Date.UTC(last.getFullYear(), last.getMonth(), last.getDate()) - Date.UTC(first.getFullYear(), first.getMonth(), first.getDate())) / 86400000) + 1 }, (_, i) => addDays(first, i)), [first, last])
   async function action(fn: () => Promise<unknown>) {
@@ -178,7 +180,7 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
       <div><h2 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><CalendarDays className="size-6" /> Planner & Calendar</h2>
         <p className="mt-1 text-sm text-muted-foreground">Plan your time, organize tasks and track study sessions.</p></div>
       <div className="flex flex-wrap gap-2">
-        {notificationState === "default" && <Button variant="outline" onClick={() => void Notification.requestPermission().then(setNotificationState)}><Bell /> Enable notifications</Button>}
+        {notificationState === "default" && <Button variant="outline" onClick={() => void Notification.requestPermission().then(setPermissionOverride).catch(() => setPermissionOverride("denied"))}><Bell /> Enable notifications</Button>}
         <Button onClick={() => create(date, view === "study" ? "study" : "task")}><Plus /> New item</Button>
       </div>
     </div>
@@ -269,8 +271,8 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
 function ManualLog({ onClose, onSave }: { onClose: () => void; onSave: (data: unknown) => Promise<void> }) {
   const [label, setLabel] = useState("")
   const [kind, setKind] = useState<Session["kind"]>("study")
-  const [end, setEnd] = useState(localStamp(new Date()))
-  const [start, setStart] = useState(localStamp(new Date(Date.now() - 1800000)))
+  const [end, setEnd] = useState(() => localStamp(new Date()))
+  const [start, setStart] = useState(() => localStamp(new Date(Date.now() - 1800000)))
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   return <Dialog open onOpenChange={o => { if (!o && !busy) onClose() }}><DialogContent>
