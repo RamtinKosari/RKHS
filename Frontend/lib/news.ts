@@ -1,7 +1,8 @@
+import type { NotificationSound } from "./notification-sound"
 export type NewsCategory = "paper" | "technology"
 export type TopicScope = NewsCategory | "all"
 export type Feed = { id: number; name: string; url: string; kind: "rss" | "hf_papers" | "hf_models"; category: NewsCategory; default_venue: string; enabled: boolean; interval: number; last_fetch: number | null; last_success: number | null; error: string | null; total_count?: number; recent_count?: number }
-export type Topic = { id: number; name: string; color: string; keywords: string[]; exclude: string[]; scope: TopicScope; description: string; venues: string[]; match_mode: "any" | "all"; enabled: boolean; alert: boolean }
+export type Topic = { id: number; name: string; color: string; keywords: string[]; exclude: string[]; scope: TopicScope; description: string; venues: string[]; match_mode: "any" | "all"; enabled: boolean; alert: boolean; sound?: NotificationSound }
 export type Collection = { id: number; name: string; count: number }
 export type Highlight = { start: number; end: number; color: "yellow" | "green" | "blue" | "pink"; comment: string }
 export type Article = { id: string; feed_id: number | null; source: string; title: string; url: string; summary: string; published: number; category: NewsCategory; image_url: string; venue: string; authors: string; date_inferred: boolean; score: number | null; saved: boolean; favorite: boolean; read: boolean; cached: boolean; topic_ids: number[]; collection_ids: number[]; body?: string; note?: string; highlights?: Highlight[] }

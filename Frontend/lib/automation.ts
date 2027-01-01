@@ -1,3 +1,4 @@
+import type { NotificationSound } from "./notification-sound"
 export type Trigger = "storage.file.uploaded" | "planner.session.stopped" | "planner.item.completed" |
   "finance.transaction.created" | "creative.document.saved" | "news.article.matched" | "schedule.daily" | "schedule.weekly" | "schedule.monthly"
 export type ActionType = "bookshelf.import_pdf" | "storage.copy" | "report.weekly" | "activity.log" |
@@ -8,7 +9,7 @@ export type Workflow = {
   timezone: string; actions: Action[]; enabled: boolean; kind_filter?: string; min_cents?: number
 }
 export type Run = { id: string; workflow_id: string; name: string; event_id: string; state: string; error: string; created: number; results: string[] }
-export type Notice = { id: string; message: string; created: number; read: boolean }
+export type Notice = { id: string; message: string; created: number; read: boolean; sound?: NotificationSound; topic?: string; url?: string }
 export const triggerLabels: Record<Trigger, string> = {
   "storage.file.uploaded": "File uploaded to Storage", "planner.session.stopped": "Planner timer stopped",
   "planner.item.completed": "Planner item completed", "finance.transaction.created": "Finance transaction added",
@@ -25,3 +26,5 @@ export const filters: Partial<Record<Trigger, string[]>> = {
   "planner.session.stopped": ["task", "study", "other"], "planner.item.completed": ["task", "event", "study"],
   "finance.transaction.created": ["income", "expense"], "creative.document.saved": ["drawing", "diagram", "moodboard", "storyboard"],
 }
+
+export const automationInboxEvent = "rkhs-open-automation-inbox"

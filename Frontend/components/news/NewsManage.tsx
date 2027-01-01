@@ -1,17 +1,18 @@
 "use client"
 
 import { useRef, useState } from "react"
-import { Download, FolderOpen, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react"
+import { Volume2, Download, FolderOpen, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { notificationSounds, soundLabels, playNotificationSound, type NotificationSound } from "@/lib/notification-sound"
 import { studioApi } from "@/lib/studio-api"
 import { type Feed, type NewsOverview, type Topic, newsDate } from "@/lib/news"
 
 type Edit = { kind: "feed"; value: Feed } | { kind: "topic"; value: Topic } | { kind: "collection"; id?: number; name: string }
 const blankFeed = (): Feed => ({ id: 0, name: "", url: "", kind: "rss", category: "technology", default_venue: "", enabled: true, interval: 60, last_fetch: null, last_success: null, error: null })
-const blankTopic = (): Topic => ({ id: 0, name: "", color: "#6366f1", keywords: [], exclude: [], scope: "all", description: "", venues: [], match_mode: "any", enabled: true, alert: false })
+const blankTopic = (): Topic => ({ id: 0, name: "", color: "#6366f1", keywords: [], exclude: [], scope: "all", description: "", venues: [], match_mode: "any", enabled: true, alert: false, sound: "chime" })
 export default function NewsManage({ section, data, onChange, onCollection, onError }: {
   section: "feeds" | "topics" | "collections" | "settings"; data: NewsOverview; onChange: () => void; onCollection: (id: number) => void; onError: (e: string) => void
 }) {
@@ -144,6 +145,15 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
           <Input value={venues} onChange={e => setVenues(e.target.value)} placeholder="Nature Astronomy, arXiv" /></label>
         <label className="grid gap-1 text-sm">Excluded terms<Input value={exclude} onChange={e => setExclude(e.target.value)} /></label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.value.enabled} onChange={e => setEdit({ ...edit, value: { ...edit.value, enabled: e.target.checked } })} /> Track topic</label>
+        <div className="grid gap-1 text-sm">Notification sound
+          <div className="flex gap-2">
+            <Select value={edit.value.sound || "chime"} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, sound: v as NotificationSound } })}>
+              <SelectTrigger className="flex-1"><SelectValue /></SelectTrigger>
+              <SelectContent>{notificationSounds.map(sound => <SelectItem key={sound} value={sound}>{soundLabels[sound]}</SelectItem>)}</SelectContent>
+            </Select>
+            <Button type="button" variant="outline" size="sm" disabled={edit.value.sound === "silent"} onClick={() => playNotificationSound(edit.value.sound || "chime", 0, true)}><Volume2 /> Preview</Button>
+          </div>
+        </div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.value.alert} onChange={e => setEdit({ ...edit, value: { ...edit.value, alert: e.target.checked } })} /> Notify in Automation inbox</label>
       </div>}
       {edit?.kind === "collection" && <label className="grid gap-1 text-sm">Name<Input value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></label>}

@@ -7,8 +7,10 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { studioApi } from "@/lib/studio-api"
+import NotificationSoundControl from "./NotificationSoundControl"
+import type { Topic } from "@/lib/news"
 import { useUnsavedWork } from "@/lib/unsaved-work"
-import { actionLabels, triggerLabels, filters, type Action, type ActionType, type Notice, type Run, type Trigger, type Workflow } from "@/lib/automation"
+import { automationInboxEvent, actionLabels, triggerLabels, filters, type Action, type ActionType, type Notice, type Run, type Trigger, type Workflow } from "@/lib/automation"
 import { cn } from "@/lib/utils"
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -41,6 +43,8 @@ export default function AutomationContent() {
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [runs, setRuns] = useState<Run[]>([])
   const [notices, setNotices] = useState<Notice[]>([])
+  const [newsTopics, setNewsTopics] = useState<Topic[]>([])
+  const [inboxTopic, setInboxTopic] = useState("")
   const [documents, setDocuments] = useState<{ id: string; title: string; kind: string }[]>([])
   const [current, setCurrent] = useState<Workflow | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -61,6 +65,20 @@ export default function AutomationContent() {
     const timer = window.setInterval(fetchData, 10000)
     return () => { alive = false; window.clearInterval(timer) }
   }, [revision])
+  useEffect(() => {
+    let live = true
+    studioApi<{ topics: Topic[] }>("news/topics").then(d => { if (live) setNewsTopics(d.topics) }).catch(() => {})
+    return () => { live = false }
+  }, [revision])
+  useEffect(() => {
+    const open = () => {
+      try { window.sessionStorage.removeItem(automationInboxEvent) } catch { /* Storage may be disabled. */ }
+      setTab("inbox")
+    }
+    try { if (window.sessionStorage.getItem(automationInboxEvent)) open() } catch { /* Storage may be disabled. */ }
+    window.addEventListener(automationInboxEvent, open)
+    return () => window.removeEventListener(automationInboxEvent, open)
+  }, [])
   useUnsavedWork(dirty)
   function choose(w: Workflow) {
     if (dirty && !window.confirm("Discard unsaved workflow changes?")) return
@@ -157,12 +175,19 @@ export default function AutomationContent() {
               {current.trigger === "storage.file.uploaded" && <label className="mt-3 grid gap-1 text-sm">File extension filter (optional)
                 <Input placeholder=".pdf" value={current.extension} onChange={e => patch({ extension: e.target.value })} /></label>}
               {filters[current.trigger] && <label className="mt-3 grid gap-1 text-sm">Event type
-                <Select value={current.kind_filter || "all"} onValueChange={v => patch({ kind_filter: v === "all" ? "" : v })}>
+                <Select value={current.kind_filter ? "topic:" + current.kind_filter : "all"} onValueChange={v => patch({ kind_filter: v === "all" ? "" : v.slice(6) })}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Any</SelectItem>
                     {filters[current.trigger]?.map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
                 </Select></label>}
-              {current.trigger === "news.article.matched" && <label className="mt-3 grid gap-1 text-sm">Topic name (optional, case sensitive)
-                <Input placeholder="Speech · STT & TTS" value={current.kind_filter || ""} onChange={e => patch({ kind_filter: e.target.value })} /></label>}
+              {current.trigger === "news.article.matched" && <label className="mt-3 grid gap-1 text-sm">Matching News topic
+                <Select value={current.kind_filter || "all"} onValueChange={v => patch({ kind_filter: v === "all" ? "" : v })}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="all">Any topic</SelectItem>
+                    {current.kind_filter && !newsTopics.some(t => t.name === current.kind_filter) && <SelectItem value={"topic:" + current.kind_filter}>{current.kind_filter} (missing)</SelectItem>}
+                    {Array.from(new Set(newsTopics.map(t => t.name))).map(name => <SelectItem key={name} value={"topic:" + name}>{name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </label>}
               {current.trigger === "finance.transaction.created" && <label className="mt-3 grid gap-1 text-sm">Minimum amount
                 <Input type="number" min="0" step="0.01" value={(current.min_cents || 0) / 100} onChange={e => patch({ min_cents: Math.round(Number(e.target.value) * 100) })} /></label>}
               {schedules.includes(current.trigger) && <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -191,7 +216,8 @@ export default function AutomationContent() {
                   <label className="grid gap-1 text-sm sm:col-span-2">Task time zone<Input value={current.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
                 </div>}
                 {a.type === "notification.inbox" && <label className="mt-3 grid gap-1 text-sm">Message
-                  <Input value={a.message ?? "{title}"} onChange={e => actionPatch(i, { message: e.target.value })} /></label>}
+                  <Input value={a.message ?? "{title}"} onChange={e => actionPatch(i, { message: e.target.value })} />
+                  {current.trigger === "news.article.matched" && <span className="text-xs text-muted-foreground">News excerpts are appended automatically. Available fields include {"{title}, {category}, {summary}, {source}, {url}"}.</span>}</label>}
                 {a.type === "storage.copy" && <label className="mt-3 grid gap-1 text-sm">Destination folder in Storage<Input placeholder="Documents/Sorted" value={a.folder || ""} onChange={e => actionPatch(i, { folder: e.target.value })} /></label>}
               </Node>
             </div>)}
@@ -211,11 +237,25 @@ export default function AutomationContent() {
         {r.state === "failed" && <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(async () => { await studioApi("automation/runs/retry", "POST", { id: r.id }) })}><RotateCcw /> Retry</Button>}
       </div>)}
     </div>}
-    {tab === "inbox" && <div className="divide-y rounded-xl border bg-card">
-      {!notices.length && <p className="p-4 text-sm text-muted-foreground">No automation notifications yet.</p>}
-      {notices.map(n => <div key={n.id} className="flex items-center gap-3 p-3"><div className="flex-1"><p className={cn("text-sm", !n.read && "font-semibold")}>{n.message}</p>
+    {tab === "inbox" && <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <NotificationSoundControl />
+        <label className="flex items-center gap-2 text-sm">News topic
+          <Select value={inboxTopic ? "topic:" + inboxTopic : "all"} onValueChange={v => setInboxTopic(v === "all" ? "" : v.slice(6))}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent><SelectItem value="all">All notifications</SelectItem>
+              {Array.from(new Set(newsTopics.map(t => t.name))).map(name => <SelectItem key={name} value={"topic:" + name}>{name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </label>
+      </div>
+      <div className="divide-y rounded-xl border bg-card">
+      {!notices.filter(n => !inboxTopic || n.topic === inboxTopic).length && <p className="p-4 text-sm text-muted-foreground">No notifications for this selection.</p>}
+      {notices.filter(n => !inboxTopic || n.topic === inboxTopic).map(n => <div key={n.id} className="flex items-center gap-3 p-3"><div className="flex-1"><p className={cn("whitespace-pre-line text-sm", !n.read && "font-semibold")}>{n.message}</p>
+        {n.url && <a className="text-xs text-primary underline" href={n.url} target="_blank" rel="noreferrer">Read article</a>}
         <p className="text-xs text-muted-foreground">{new Date(n.created * 1000).toLocaleString()}</p></div>
         {!n.read && <Button variant="outline" size="sm" onClick={() => void act(async () => { await studioApi(`automation/notifications/${n.id}/read`, "POST") })}>Mark read</Button>}</div>)}
+      </div>
     </div>}
     <Dialog open={!!manual} onOpenChange={o => { if (!o) setManual(null) }}><DialogContent>
       <DialogHeader><DialogTitle>Test workflow</DialogTitle><DialogDescription>Provide a sample event. Actions will run against local data.</DialogDescription></DialogHeader>
