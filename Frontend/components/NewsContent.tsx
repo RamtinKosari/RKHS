@@ -60,6 +60,7 @@ export default function NewsContent() {
   useEffect(() => {
     if (!listSection) return
     let cancelled = false
+    const controller = new AbortController()
     const timer = window.setTimeout(async () => {
       setLoading(true)
       const params = new URLSearchParams({ view: ["unread", "saved", "favorites", "offline"].includes(section) ? section : "all", sort, offset: String(offset) })
@@ -73,12 +74,12 @@ export default function NewsContent() {
       if (feed !== "all") params.set("feed", feed)
       if (section === "collections" && collection !== "all") params.set("collection", collection)
       try {
-        const data = await studioApi<ArticlePage>("news/articles?" + params)
+        const data = await studioApi<ArticlePage>("news/articles?" + params, "GET", undefined, controller.signal)
         if (!cancelled) { setPage(data); setError("") }
       } catch (e) { if (!cancelled) setError(e instanceof Error ? e.message : "Could not load articles") }
       finally { if (!cancelled) setLoading(false) }
-    }, query ? 250 : 0)
-    return () => { cancelled = true; window.clearTimeout(timer) }
+    }, query ? 120 : 0)
+    return () => { cancelled = true; controller.abort(); window.clearTimeout(timer) }
   }, [section, listSection, query, topic, feed, collection, sort, range, venue, offset, revision])
   useEffect(() => {
     if (section !== "dashboard") return
@@ -146,7 +147,7 @@ export default function NewsContent() {
           </div>
           <div className="flex flex-wrap gap-2">
             <div className="relative min-w-40 flex-1"><Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-              <Input className="pl-8" placeholder="Search articles…" value={query} onChange={e => { setQuery(e.target.value); setOffset(0) }} /></div>
+              <Input className="pl-8" placeholder="Search articles…" value={query} onChange={e => { setLoading(true); setQuery(e.target.value); setOffset(0) }} /></div>
             <Select value={topic} onValueChange={v => { setTopic(v); setOffset(0) }}><SelectTrigger><SelectValue placeholder="Topic" /></SelectTrigger>
               <SelectContent><SelectItem value="all">All topics</SelectItem>{overview.topics.map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}</SelectContent></Select>
             <Select value={feed} onValueChange={v => { setFeed(v); setOffset(0) }}><SelectTrigger><SelectValue /></SelectTrigger>
@@ -159,6 +160,7 @@ export default function NewsContent() {
             <Select value={sort} onValueChange={v => { setSort(v); setOffset(0) }}><SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="latest">Newest</SelectItem><SelectItem value="oldest">Oldest</SelectItem><SelectItem value="top">Top votes</SelectItem></SelectContent></Select>
           </div>
+          <span role="status" className="sr-only">{loading && query ? "Searching articles" : ""}</span>
           {loading && !page.items.length ? <p className="animate-pulse text-sm text-muted-foreground">Loading articles…</p> :
             !page.items.length ? <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No articles yet. Refresh your feeds or change the filters.</div> :
               <div className="space-y-2">{page.items.map(a => <article key={a.id} className="rounded-xl border bg-card p-4">

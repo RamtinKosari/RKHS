@@ -113,8 +113,14 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
       {edit?.kind === "feed" && <div className="space-y-3">
         <label className="grid gap-1 text-sm">Name<Input value={edit.value.name} onChange={e => setEdit({ ...edit, value: { ...edit.value, name: e.target.value } })} /></label>
         <label className="grid gap-1 text-sm">Feed URL<Input value={edit.value.url} onChange={e => setEdit({ ...edit, value: { ...edit.value, url: e.target.value } })} placeholder="https://example.org/feed" /></label>
-        <label className="grid gap-1 text-sm">Type<Select value={edit.value.kind} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, kind: v as Feed["kind"], category: v === "hf_papers" ? "paper" : edit.value.category, url: v === "hf_papers" ? "https://huggingface.co/api/daily_papers" : edit.value.url === "https://huggingface.co/api/daily_papers" ? "" : edit.value.url } })}>
-          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="rss">RSS / Atom</SelectItem><SelectItem value="hf_papers">Hugging Face Daily Papers</SelectItem></SelectContent></Select></label>
+        <label className="grid gap-1 text-sm">Type<Select value={edit.value.kind} onValueChange={v => {
+          const oldKind = edit.value.kind
+          const url = v === oldKind ? edit.value.url : v === "hf_papers" ? "https://huggingface.co/api/daily_papers"
+            : v === "hf_models" ? "https://huggingface.co/api/models?author=Qwen&sort=createdAt&direction=-1&limit=30&full=true" : oldKind === "rss" ? edit.value.url : ""
+          setEdit({ ...edit, value: { ...edit.value, kind: v as Feed["kind"], url,
+            category: v === "hf_papers" ? "paper" : v === "hf_models" ? "technology" : edit.value.category } })
+        }}>
+          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="rss">RSS / Atom</SelectItem><SelectItem value="hf_papers">Hugging Face Daily Papers</SelectItem><SelectItem value="hf_models">Hugging Face model author</SelectItem></SelectContent></Select></label>
         <label className="grid gap-1 text-sm">Show in<Select value={edit.value.category} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, category: v as Feed["category"] } })}>
           <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="technology">Technology</SelectItem><SelectItem value="paper">Papers</SelectItem></SelectContent></Select></label>
         <label className="grid gap-1 text-sm">Default journal or venue (optional)

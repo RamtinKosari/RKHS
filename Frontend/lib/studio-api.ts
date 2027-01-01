@@ -1,6 +1,6 @@
-export async function studioApi<T>(path: string, method = "GET", data?: unknown): Promise<T> {
+export async function studioApi<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/${path}`, {
-    method, cache: "no-store",
+    method, cache: "no-store", signal,
     ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
   })
   let body: { error?: string }
