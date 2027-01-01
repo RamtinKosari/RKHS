@@ -158,7 +158,8 @@ export default function CreativeContent() {
             {!drawio && <p className="text-xs text-muted-foreground">Set RKHS_DRAWIO_URL on the backend to enable your self-hosted editor.</p>}
           </div>}
           {current.kind === "diagram" && useDrawio && drawio
-            ? <DrawioEditor key={editorVersion} url={drawio} xml={current.content.xml} onChange={updateXml}
+            ? <DrawioEditor key={editorVersion} url={drawio} xml={current.content.xml} onChange={updateXml} canSave={!busy && !!current.title.trim()}
+                saveStatus={busy ? "Saving…" : dirty ? "Unsaved" : "Saved"} saveError={error}
                 onSave={xml => { if (!busy && current.title.trim()) { updateXml(xml); void save(xml) } }} />
             : <CreativeCanvas key={`${current.id || "new"}:${editorVersion}`} kind={current.kind} shapes={current.content.shapes}
               onChange={(shapes: Shape[]) => update({ content: { ...current.content, shapes } })} onUpload={upload} />}
