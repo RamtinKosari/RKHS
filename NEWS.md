@@ -101,3 +101,7 @@ python3 -m unittest Backend.tests.test_news -v
 ## Research Radar
 
 Open a paper and choose **Track in Radar**. Research Radar resolves its title against OpenAlex and checks up to 50 recent citing works daily while the News worker runs. Refresh, pause, mark updates read or remove a watch in Radar. The first successful check establishes a baseline. Later discoveries appear as new. Exact normalized title matching can fail or be ambiguous, and OpenAlex coverage may lag publication. Watches retain their source papers during automatic pruning. The public OpenAlex API has usage limits. Network failures appear on the watch.
+
+## Model Explorer
+
+Browse model cards already indexed from Hugging Face, or enter an organization/model ID. Refresh metadata on demand and compare up to three models. The explorer shows available tasks, licenses, access, parameter counts, languages and file formats. Format sizes sum files of that format in the repository and may include multiple quantizations. They are not measured RAM or VRAM requirements. Missing metadata stays unknown. No weights are downloaded. The Hugging Face API must be reachable through the server’s public-address guard.
