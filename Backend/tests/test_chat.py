@@ -65,6 +65,31 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
+    def test_public_groups_are_discoverable_without_a_password(self):
+        private, _ = self.group()
+        response = self.client.post(self.base + "/groups", headers=self.alice,
+            json={"name": "Community", "visibility": "public"})
+        self.assertEqual(response.status_code, 201)
+        room = response.json["room"]
+        self.assertFalse(room["private"])
+        self.assertIsNone(room["invite"])
+        self.assertIsNone(room["crypto"])
+        listing = self.client.get(self.base + "/groups/public", headers=self.bob).json["rooms"]
+        self.assertEqual([r["id"] for r in listing], [room["id"]])
+        self.assertNotIn(private["id"], [r["id"] for r in listing])
+        self.assertEqual(self.client.post(self.base + "/groups/join-public", headers=self.bob,
+            json={"id": private["id"]}).status_code, 404)
+        joined = self.client.post(self.base + "/groups/join-public", headers=self.bob, json={"id": room["id"]})
+        bob = {**self.bob, "X-Chat-Token": joined.json["token"]}
+        path = self.base + "/rooms/" + room["id"]
+        self.assertEqual(self.send(room["id"], bob, "Hello everyone").status_code, 201)
+        self.assertEqual(self.client.patch(path + "/profile", headers=bob,
+            json={"name": "Changed", "description": ""}).status_code, 403)
+        self.assertEqual(self.client.post(path + "/password", headers={**self.alice, "X-Chat-Token": response.json["token"]},
+            json={"password": "new-password"}).status_code, 400)
+        self.assertEqual(self.client.post(self.base + "/groups", headers=self.alice,
+            json={"name": "Invalid", "visibility": "invalid"}).status_code, 400)
+
     def test_group_profile_members_and_permissions(self):
         room, alice = self.group()
         path = self.base + "/rooms/" + room["id"]

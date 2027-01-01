@@ -113,7 +113,8 @@ CREATE TABLE IF NOT EXISTS identities (
 CREATE TABLE IF NOT EXISTS rooms (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
  invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id), crypto_json TEXT,
- description TEXT NOT NULL DEFAULT '', avatar_file TEXT, avatar_mime TEXT, avatar_version TEXT
+ description TEXT NOT NULL DEFAULT '', avatar_file TEXT, avatar_mime TEXT, avatar_version TEXT,
+ visibility TEXT NOT NULL DEFAULT 'private'
 );
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL,
@@ -174,7 +175,7 @@ def make_blueprint(data_dir=None):
                             conn.execute("ALTER TABLE rooms ADD COLUMN crypto_json TEXT")
                         room_columns = {r[1] for r in conn.execute("PRAGMA table_info(rooms)")}
                         for column, definition in (("description", "TEXT NOT NULL DEFAULT ''"), ("avatar_file", "TEXT"),
-                                                   ("avatar_mime", "TEXT"), ("avatar_version", "TEXT")):
+                                                   ("avatar_mime", "TEXT"), ("avatar_version", "TEXT"), ("visibility", "TEXT NOT NULL DEFAULT 'private'")):
                             if column not in room_columns:
                                 conn.execute(f"ALTER TABLE rooms ADD COLUMN {column} {definition}")
                         if "identity_id" not in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
@@ -246,7 +247,8 @@ def make_blueprint(data_dir=None):
         return row
 
     def room_info(row, viewer=None):
-        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"],
+        return {"id": row["id"], "name": row["name"], "private": row["visibility"] == "private",
+                "invite": row["invite"] if row["visibility"] == "private" else None,
                 "owner": row["owner_id"] == viewer, "description": row["description"],
                 "avatarVersion": row["avatar_version"],
                 "crypto": json.loads(row["crypto_json"]) if row["crypto_json"] else None}
@@ -444,20 +446,47 @@ def make_blueprint(data_dir=None):
         data = _json()
         name = str(data.get("name", "")).strip()
         password = data.get("password", "")
+        visibility = data.get("visibility", "private")
+        if visibility not in ("private", "public"):
+            raise ChatError("Choose a public or private group.")
         if not 1 <= len(name) <= 64 or any(ord(c) < 32 for c in name):
             raise ChatError("Group names must contain 1 to 64 characters.")
-        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+        if visibility == "private" and (not isinstance(password, str) or not 8 <= len(password) <= 128):
             raise ChatError("Use a group password of 8 to 128 characters.")
+        if visibility == "public" and data.get("crypto"):
+            raise ChatError("Public groups cannot use private room encryption.")
         crypto = _crypto_config(data["crypto"]) if data.get("crypto") else None
         room_id, invite = uuid.uuid4().hex, secrets.token_urlsafe(24)
+        password_hash = generate_password_hash(password) if visibility == "private" else ""
         with database() as conn:
             user = identity(conn)
-            conn.execute("INSERT INTO rooms(id,name,password_hash,invite,created_at,owner_id,crypto_json) VALUES (?,?,?,?,?,?,?)",
-                         (room_id, name, generate_password_hash(password), invite, _now(), user["id"], crypto))
+            conn.execute("INSERT INTO rooms(id,name,password_hash,invite,created_at,owner_id,crypto_json,visibility) VALUES (?,?,?,?,?,?,?,?)",
+                         (room_id, name, password_hash, invite, _now(), user["id"], crypto, visibility))
             token = session(conn, room_id, user["id"])
             room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
             info = room_info(room, user["id"])
         return jsonify(room=info, token=token), 201
+
+    @bp.get("/groups/public")
+    def list_public_groups():
+        with database() as conn:
+            viewer = viewer_id(conn)
+            rows = conn.execute("SELECT * FROM rooms WHERE visibility='public' ORDER BY created_at DESC LIMIT 200").fetchall()
+            return jsonify(rooms=[room_info(row, viewer) for row in rows])
+
+    @bp.post("/groups/join-public")
+    def join_public_group():
+        rate("join-public-group", 60)
+        room_id = _json().get("id")
+        if not isinstance(room_id, str) or not re.fullmatch(r"[a-f0-9]{32}", room_id):
+            raise ChatError("Invalid public group.")
+        with database() as conn:
+            user = identity(conn)
+            room = conn.execute("SELECT * FROM rooms WHERE id=? AND visibility='public'", (room_id,)).fetchone()
+            if not room:
+                raise ChatError("Public group not found.", 404)
+            token = session(conn, room_id, user["id"])
+            return jsonify(room=room_info(room, user["id"]), token=token)
 
     @bp.post("/groups/challenge")
     def group_challenge():
@@ -466,7 +495,7 @@ def make_blueprint(data_dir=None):
         if not isinstance(invite, str) or len(invite) > 128:
             raise ChatError("Invalid invite.", 403)
         with database() as conn:
-            row = conn.execute("SELECT crypto_json FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
+            row = conn.execute("SELECT crypto_json FROM rooms WHERE invite=? AND visibility='private'", (invite.strip(),)).fetchone()
             if not row:
                 raise ChatError("Invalid invite or password.", 403)
             config = json.loads(row["crypto_json"]) if row["crypto_json"] else None
@@ -481,7 +510,7 @@ def make_blueprint(data_dir=None):
             raise ChatError("Invalid invite or password.", 403)
         with database() as conn:
             user = identity(conn)
-            room = conn.execute("SELECT * FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
+            room = conn.execute("SELECT * FROM rooms WHERE invite=? AND visibility='private'", (invite.strip(),)).fetchone()
             if not room or not check_password_hash(room["password_hash"], password):
                 raise ChatError("Invalid invite or password.", 403)
             token = session(conn, room["id"], user["id"])
@@ -501,6 +530,8 @@ def make_blueprint(data_dir=None):
             room_access(conn, room_id)
             user = identity(conn)
             room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            if room["visibility"] == "public":
+                raise ChatError("Public groups do not have passwords.")
             if room["owner_id"] != user["id"]:
                 raise ChatError("Only the group creator can change its password.", 403)
             crypto = _crypto_config(data.get("crypto")) if room["crypto_json"] or data.get("crypto") else None
@@ -583,9 +614,12 @@ def make_blueprint(data_dir=None):
         if room_id == PUBLIC:
             raise ChatError("Group image not found.", 404)
         with database() as conn:
-            room_access(conn, room_id)
-            row = conn.execute("SELECT avatar_file,avatar_mime FROM rooms WHERE id=?", (room_id,)).fetchone()
-            if not row or not row["avatar_file"]:
+            row = conn.execute("SELECT avatar_file,avatar_mime,visibility FROM rooms WHERE id=?", (room_id,)).fetchone()
+            if not row:
+                raise ChatError("Group image not found.", 404)
+            if row["visibility"] != "public":
+                room_access(conn, room_id)
+            if not row["avatar_file"]:
                 raise ChatError("Group image not found.", 404)
             return send_file(root / "group-avatars" / row["avatar_file"], mimetype=row["avatar_mime"])
 
