@@ -121,7 +121,8 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
           setEdit({ ...edit, value: { ...edit.value, kind: v as Feed["kind"], url,
             category: v === "hf_papers" ? "paper" : v === "hf_models" ? "technology" : edit.value.category } })
         }}>
-          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="rss">RSS / Atom</SelectItem><SelectItem value="hf_papers">Hugging Face Daily Papers</SelectItem><SelectItem value="hf_models">Hugging Face model author</SelectItem></SelectContent></Select></label>
+          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="rss">RSS / Atom</SelectItem><SelectItem value="hf_papers">Hugging Face Daily Papers</SelectItem><SelectItem value="hf_models">Hugging Face models</SelectItem></SelectContent></Select></label>
+        {edit.value.kind === "hf_models" && <p className="text-xs text-muted-foreground">Use a Hugging Face models API URL with an author, search or pipeline_tag selector.</p>}
         <label className="grid gap-1 text-sm">Show in<Select value={edit.value.category} onValueChange={v => setEdit({ ...edit, value: { ...edit.value, category: v as Feed["category"] } })}>
           <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="technology">Technology</SelectItem><SelectItem value="paper">Papers</SelectItem></SelectContent></Select></label>
         <label className="grid gap-1 text-sm">Default journal or venue (optional)
