@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "sdk_version": "0.1.1",
+  "platform": "linux",
+  "architecture": "x86_64",
+  "sdk": "python",
+  "glibc_required": "2.34",
+  "requested_languages": [
+    "en",
+    "fa",
+    "de"
+  ],
+  "model_packs": [
+    "en-fa.tzf",
+    "fr-de.tzf"
+  ],
+  "files": {
+    "INTEGRATION.md": "6c6a3642c41eb8053f1ff9fb029325d074bc654fede23cdc8601a789d025a46c",
+    "env.sh": "617e268ba6bd46c1f053184ec6d0fa14c5db27d6078b1846f979d012b73d8e0a",
+    "lib/libtinyasr.so": "aa48a309b3c657b583e490ebe37e9e5793ea50a806cb714739e1e03d65ecff88",
+    "licenses/ARIA-MIT.txt": "5cd69e8413d2777a98f958f400e3f2e8abf9b324bc487e2b29dfa0bef40e7ab8",
+    "licenses/TinyASR-APACHE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "models/en-fa.tzf": "35464d05b0f542c898a1194fb7d5abcb99f2743760abcf4dc48934e08a0583c8",
+    "models/fr-de.tzf": "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc",
+    "models/silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    "python/aria/__init__.py": "b7c5c835b729609a641501a0a7cbeba5678802258c34c29987cda99290d7e165",
+    "runtime/audio_io.py": "87b53cee077d73924fbd9fdb714f2ceafa8cad9daf65119f31edbafaf6961605",
+    "runtime/tinyasr_backend.py": "f3e86d7cdbb12db58703dd41b84ab79d3c7c057a44759dbaba6d9995c1cfebf3",
+    "runtime/worker.py": "9ec682bae587b57beea8d96dd9a7d29821e0f5ee295cb3206e91371ac5207464",
+    "verify.py": "a106f6827868c2992257d27de4633b188cb9d02a1150e43eee2570a32a749b67"
+  }
+}
