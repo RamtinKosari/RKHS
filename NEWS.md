@@ -121,3 +121,9 @@ Queue a model from Model Explorer or create an experiment in **Experiment Queue*
 ## Research Collections
 
 Research Collections group News articles, Hugging Face models, experiments and external links by project. Use **Add to collection** in the reader, Model Explorer or Experiment Queue. Create, rename and delete collections in Research Collections. Removing a collection leaves the original items intact. Item titles and source links are saved as snapshots. Articles in collections are protected from automatic retention pruning. The existing article-only Collections view remains available.
+
+## Exploring trend periods and paper links
+
+Hover over a trend bar or focus it with the keyboard to preview matching headlines and sources. Use the arrow keys to move between bars. Select a bar to keep its details open. Use **Select period** or Shift-click two bars to inspect a range, then adjust the dates and open individual articles. The Trends date controls also support custom periods up to 366 days and compare the preceding equal period. Dates use UTC. Counts reflect indexed articles and cannot establish why an external event happened. Missing feeds and partial days can affect the chart.
+
+In Paper Network, search the indexed paper library by title or source. Selecting a graph node shows its details. **Open paper** opens the publisher landing page or DOI in a new tab, falling back to OpenAlex. **Open PDF** appears when OpenAlex supplies an open-access PDF link. **Explore connections** recenters the graph on the selected paper.

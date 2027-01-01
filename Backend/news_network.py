@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from urllib.parse import urlsplit
 
 from flask import jsonify, request
 
@@ -30,6 +31,33 @@ def resolve_paper(news, fetch, ident):
     return matches[0]
 
 
+def paper_link(value):
+    if not isinstance(value, str) or len(value) > 2048:
+        return ""
+    try:
+        url = urlsplit(value)
+        if url.scheme in ("https", "http") and url.hostname and not url.username and not url.password:
+            return value
+    except ValueError:
+        pass
+    return ""
+
+
+def network_node(row):
+    node = compact_work(row)
+    if not node:
+        return None
+    primary = row.get("primary_location") or {}
+    best = row.get("best_oa_location") or {}
+    if not isinstance(primary, dict):
+        primary = {}
+    if not isinstance(best, dict):
+        best = {}
+    node["paper_url"] = (paper_link(primary.get("landing_page_url")) or paper_link(node["doi"]) or node["url"])
+    node["pdf_url"] = paper_link(best.get("pdf_url"))
+    return node
+
+
 def build_network(news, fetch, wid, force=False):
     if not isinstance(wid, str) or not re.fullmatch(r"W[0-9]+", wid):
         raise ValueError("Invalid OpenAlex work ID.")
@@ -37,7 +65,9 @@ def build_network(news, fetch, wid, force=False):
         ensure_network(db)
         cached = db.execute("SELECT graph,fetched FROM paper_network_cache WHERE work_id=?", (wid,)).fetchone()
         if cached and not force and time.time() - cached["fetched"] < 86400:
-            return json.loads(cached["graph"])
+            graph = json.loads(cached["graph"])
+            if graph.get("version") == 2:
+                return graph
     center = openalex_get("works/" + wid, {}, fetch)
     if work_id(center.get("id")) != wid:
         raise ValueError("OpenAlex returned a different work.")
@@ -47,7 +77,7 @@ def build_network(news, fetch, wid, force=False):
     rows = [center] + references + citing
     nodes = {}
     for row in rows:
-        item = compact_work(row)
+        item = network_node(row)
         if item:
             nodes[item["id"]] = item
     edges = []
@@ -64,7 +94,7 @@ def build_network(news, fetch, wid, force=False):
         origin = work_id(row.get("id"))
         if origin in nodes and [origin, wid] not in edges:
             edges.append([origin, wid])
-    graph = dict(center=wid, nodes=list(nodes.values()), edges=edges,
+    graph = dict(version=2, center=wid, nodes=list(nodes.values()), edges=edges,
                  references=[x for x in refs if x in nodes],
                  citing=list(dict.fromkeys(work_id(r.get("id")) for r in citing if work_id(r.get("id")) in nodes)))
     with news.connect() as db:

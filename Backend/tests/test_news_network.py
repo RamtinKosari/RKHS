@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from Backend.news import News
-from Backend.news_network import build_network, resolve_paper
+from Backend.news_network import build_network, resolve_paper, network_node, paper_link
 
 
 class NetworkTests(unittest.TestCase):
@@ -38,3 +38,12 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(len(calls), count)
             with self.assertRaises(ValueError):
                 build_network(news, fetch, "../../bad")
+
+    def test_paper_links(self):
+        node = network_node({"id": "https://openalex.org/W1", "display_name": "Paper",
+                             "doi": "https://doi.org/10.1234/example",
+                             "primary_location": {"landing_page_url": "javascript:alert(1)"},
+                             "best_oa_location": {"pdf_url": "https://example.org/paper.pdf"}})
+        self.assertEqual(node["paper_url"], "https://doi.org/10.1234/example")
+        self.assertEqual(node["pdf_url"], "https://example.org/paper.pdf")
+        self.assertEqual(paper_link("https://user:pass@example.org"), "")
