@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
-from Backend.news import MAX_RESPONSE, TECH_FEEDS, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
+from Backend.news import MAX_RESPONSE, TECH_FEEDS, GENERAL_TECH_FEEDS, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
 from Backend.automation import Automation, make_blueprint as automation_blueprint
 
 
@@ -70,7 +70,7 @@ class NewsTests(unittest.TestCase):
 
     def test_technology_sources_migrate_once_and_show_counts(self):
         with self.news.connect() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS))
+            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS) + len(GENERAL_TECH_FEEDS))
             db.execute("DELETE FROM feeds WHERE url=?", (TECH_FEEDS[0][1],))
             db.execute("DELETE FROM meta WHERE key='technology_sources_v1'")
         with self.news.connect() as db:
@@ -79,6 +79,14 @@ class NewsTests(unittest.TestCase):
             db.execute("DELETE FROM feeds WHERE id=?", (row[0],))
         with self.news.connect() as db:
             self.assertIsNone(db.execute("SELECT id FROM feeds WHERE url=?", (TECH_FEEDS[0][1],)).fetchone())
+        with self.news.connect() as db:
+            db.execute("DELETE FROM feeds WHERE url=?", (GENERAL_TECH_FEEDS[0][1],))
+            db.execute("DELETE FROM meta WHERE key='general_technology_sources_v1'")
+        with self.news.connect() as db:
+            self.assertIsNotNone(db.execute("SELECT id FROM feeds WHERE url=?", (GENERAL_TECH_FEEDS[0][1],)).fetchone())
+            db.execute("DELETE FROM feeds WHERE url=?", (GENERAL_TECH_FEEDS[0][1],))
+        with self.news.connect() as db:
+            self.assertIsNone(db.execute("SELECT id FROM feeds WHERE url=?", (GENERAL_TECH_FEEDS[0][1],)).fetchone())
         fid, _ = self.ingest()
         feed = next(f for f in self.client.get(self.base).json["feeds"] if f["id"] == fid)
         self.assertEqual(feed["total_count"], 1)

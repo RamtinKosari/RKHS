@@ -53,6 +53,15 @@ TECH_FEEDS = [
     ("ElevenLabs", "https://elevenlabs.io/blog/rss.xml", "rss"),
     ("MIT AI", "https://news.mit.edu/topic/mitartificial-intelligence2-rss.xml", "rss"),
     ("The Verge · AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", "rss"),
+    ("IEEE Spectrum", "https://spectrum.ieee.org/feeds/feed.rss", "rss"),
+    ("Ars Technica · Technology Lab", "https://feeds.arstechnica.com/arstechnica/technology-lab", "rss"),
+    ("NASA Spaceflight", "https://www.nasaspaceflight.com/feed/", "rss"),
+    ("ESA Space Science", "https://www.esa.int/rss/science.rss", "rss"),
+    ("Universe Today", "https://www.universetoday.com/rss.xml", "rss"),
+    ("Phys.org · Space", "https://phys.org/rss-feed/space-news/", "rss"),
+    ("Modrinth News", "https://modrinth.com/news/feed/rss.xml", "rss"),
+]
+GENERAL_TECH_FEEDS = [
     ("The Verge", "https://www.theverge.com/rss/index.xml", "rss"),
     ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index", "rss"),
     ("TechCrunch", "https://techcrunch.com/feed/", "rss"),
@@ -60,12 +69,6 @@ TECH_FEEDS = [
     ("Engadget", "https://www.engadget.com/rss.xml", "rss"),
     ("Phoronix", "https://www.phoronix.com/rss.php", "rss"),
     ("InfoQ", "https://www.infoq.com/feed/", "rss"),
-    ("Ars Technica · Technology Lab", "https://feeds.arstechnica.com/arstechnica/technology-lab", "rss"),
-    ("NASA Spaceflight", "https://www.nasaspaceflight.com/feed/", "rss"),
-    ("ESA Space Science", "https://www.esa.int/rss/science.rss", "rss"),
-    ("Universe Today", "https://www.universetoday.com/rss.xml", "rss"),
-    ("Phys.org · Space", "https://phys.org/rss-feed/space-news/", "rss"),
-    ("Modrinth News", "https://modrinth.com/news/feed/rss.xml", "rss"),
 ]
 TOPICS = [
     ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
@@ -453,6 +456,11 @@ class News:
             if not db.execute("SELECT 1 FROM meta WHERE key='technology_sources_v1'").fetchone():
                 if db.execute("INSERT OR IGNORE INTO meta VALUES ('technology_sources_v1','1')").rowcount:
                     for name, url, kind in TECH_FEEDS:
+                        db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
+                                   (name, url, kind))
+            if not db.execute("SELECT 1 FROM meta WHERE key='general_technology_sources_v1'").fetchone():
+                if db.execute("INSERT OR IGNORE INTO meta VALUES ('general_technology_sources_v1','1')").rowcount:
+                    for name, url, kind in GENERAL_TECH_FEEDS:
                         db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
                                    (name, url, kind))
             yield db
