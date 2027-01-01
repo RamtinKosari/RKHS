@@ -24,6 +24,8 @@ def _local(value, field):
         result = datetime.strptime(value, "%Y-%m-%dT%H:%M")
     except ValueError as exc:
         raise Invalid(f"{field} must use YYYY-MM-DDTHH:MM") from exc
+    if result.strftime("%Y-%m-%dT%H:%M") != value or not 1900 <= result.year <= 2100:
+        raise Invalid(f"{field} must be a date between 1900 and 2100")
     return result
 
 
@@ -38,7 +40,10 @@ def _zone(value):
 
 def _day(value):
     try:
-        return date.fromisoformat(value)
+        result = date.fromisoformat(value)
+        if result.isoformat() != value or not 1900 <= result.year <= 2100:
+            raise ValueError()
+        return result
     except (ValueError, TypeError) as exc:
         raise Invalid("Dates must use YYYY-MM-DD") from exc
 
@@ -87,6 +92,9 @@ def validate_item(data):
                 or not isinstance(link.get("id"), str) or not 0 < len(link["id"]) <= 500
                 or not isinstance(link.get("label"), str) or len(link["label"]) > 200):
             raise Invalid("Invalid book or note link")
+        if link["type"] == "note" and (not link["id"].lower().endswith(".md")
+                or link["id"].startswith(("/", chr(92))) or ".." in link["id"] or chr(0) in link["id"]):
+            raise Invalid("Note links must be relative Markdown paths")
         clean_links.append({k: link[k] for k in ("type", "id", "label")})
     return dict(title=title.strip(), kind=kind, start=data["start"], end=data.get("end") or None,
                 due=data.get("due") or None, timezone=zone, recurrence=recurrence,
@@ -191,7 +199,7 @@ def make_blueprint(path=None):
                 for occurrence in occurrences(item, lower, upper):
                     entries.append(dict(occurrence, item=item,
                                         status=statuses.get((item["id"], occurrence["key"]), item["status"])))
-            entries.sort(key=lambda e: e["start"])
+            entries.sort(key=lambda e: datetime.fromisoformat(e["start"]).timestamp())
             return jsonify(items=items, entries=entries)
         except Invalid as exc:
             return error(exc)
@@ -212,11 +220,13 @@ def make_blueprint(path=None):
         try:
             item = validate_item(request.get_json(silent=True))
             with store.connect() as db:
-                cursor = db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), item_id))
-                if not cursor.rowcount:
-                    return error("Item not found", 404)
-                # Occurrence keys depend on the schedule.
                 row = db.execute("SELECT data FROM items WHERE id=?", (item_id,)).fetchone()
+                if not row:
+                    return error("Item not found", 404)
+                previous = json.loads(row["data"])
+                db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), item_id))
+                if any(previous.get(k) != item.get(k) for k in ("start", "timezone", "recurrence", "until")):
+                    db.execute("DELETE FROM statuses WHERE item_id=?", (item_id,))
             return jsonify(item=dict(item, id=item_id))
         except Invalid as exc:
             return error(exc)
@@ -230,7 +240,9 @@ def make_blueprint(path=None):
 
     @bp.post("/items/<item_id>/status")
     def set_status(item_id):
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error("Expected a status update")
         try:
             key = data.get("key")
             local = _local(key, "Occurrence")
@@ -246,7 +258,11 @@ def make_blueprint(path=None):
                 if (local.time() != start.time() or not _matches(local.date(), start.date(), item["recurrence"])
                         or (item["until"] and local.date() > _day(item["until"]))):
                     raise Invalid("Invalid occurrence")
-                db.execute("INSERT OR REPLACE INTO statuses VALUES (?, ?, ?)", (item_id, key, status))
+                if item["recurrence"] == "none":
+                    item["status"] = status
+                    db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(item), item_id))
+                else:
+                    db.execute("INSERT OR REPLACE INTO statuses VALUES (?, ?, ?)", (item_id, key, status))
             return jsonify(ok=True)
         except Invalid as exc:
             return error(exc)
@@ -277,13 +293,34 @@ def make_blueprint(path=None):
             rows = db.execute("SELECT * FROM sessions ORDER BY started DESC").fetchall()
         return jsonify(sessions=[dict(row) for row in rows])
 
+    @bp.post("/sessions/manual")
+    def manual_session():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error("Expected a session")
+        label, kind = data.get("label", ""), data.get("kind", "study")
+        started, stopped = data.get("started"), data.get("stopped")
+        if (not isinstance(label, str) or not label.strip() or len(label.strip()) > 200
+                or kind not in ("task", "study", "other") or type(started) not in (int, float)
+                or type(stopped) not in (int, float) or not 0 < started < stopped <= time.time()
+                or stopped - started > 86400 * 7):
+            return error("Provide a label and a valid past interval of up to seven days")
+        session_id = uuid.uuid4().hex
+        with store.connect() as db:
+            db.execute("INSERT INTO sessions VALUES (?, NULL, ?, ?, ?, ?)",
+                       (session_id, label.strip(), kind, started, stopped))
+        return jsonify(ok=True), 201
+
     @bp.post("/sessions/start")
     def start_session():
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error("Expected a session")
         label = data.get("label", "")
         kind = data.get("kind", "study")
         item_id = data.get("item_id") or None
-        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 200 or kind not in ("task", "study", "other"):
+        if (not isinstance(label, str) or not label.strip() or len(label.strip()) > 200
+                or kind not in ("task", "study", "other") or (item_id is not None and not isinstance(item_id, str))):
             return error("Provide a session label and valid type")
         try:
             with store.connect() as db:
