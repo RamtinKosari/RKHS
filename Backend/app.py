@@ -61,8 +61,8 @@ def news_match(event):
         topic_key = hashlib.sha256(event["category"].encode()).hexdigest()[:16]
         automation.notify_news("news-" + event["id"] + "-" + topic_key, event)
 
-news = News(on_match=news_match, on_notice=lambda key, message, sound, url:
-            automation.notify(key, message, sound=sound, topic="Model updates", url=url))
+news = News(on_match=news_match, on_notice=lambda key, message, sound, url, topic="Model updates":
+            automation.notify(key, message, sound=sound, topic=topic, url=url))
 automation.news_digest = news.digest
 app.register_blueprint(make_news_blueprint(news))
 app.register_blueprint(make_planner_blueprint(

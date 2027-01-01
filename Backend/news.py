@@ -32,6 +32,8 @@ if __package__:
     from .news_network import register_network
     from .news_trends import register_trends
     from .news_health import timed_fetch, record_health, register_health
+    from .news_alerts import ensure_alerts, register_alerts, record_alerts, store_model_facts
+    from .news_models import model_metadata
     from .news_model_updates import register_model_updates, refresh_due_models
     from .news_experiments import register_experiments
     from .news_collections import register_collections
@@ -42,6 +44,8 @@ else:
     from news_network import register_network
     from news_trends import register_trends
     from news_health import timed_fetch, record_health, register_health
+    from news_alerts import ensure_alerts, register_alerts, record_alerts, store_model_facts
+    from news_models import model_metadata
     from news_model_updates import register_model_updates, refresh_due_models
     from news_experiments import register_experiments
     from news_collections import register_collections
@@ -423,10 +427,12 @@ def parse_feed(data, kind, base):
                     relevant.append(label)
             if relevant:
                 summary += " · Tags: " + ", ".join(relevant[:12])
+            facts = model_metadata(row)
+            facts["gated"] = row.get("gated")
             result.append(dict(title=ident, url="https://huggingface.co/" + ident,
                                summary=summary, published=created or time.time(), score=None, image_url="",
                                venue="", authors=ident.split("/")[0], date_inferred=created is None,
-                               date_only=date_is_day_only(raw_date)))
+                               date_only=date_is_day_only(raw_date), model_facts=facts))
         return result
     if kind == "hf_papers":
         rows = json.loads(data)
@@ -724,12 +730,17 @@ class News:
                         data, _, _, final = response
                         items = parse_feed(data, feed["kind"], final)
                         notifications = []
+                        alert_notices = []
                         with self.connect() as db:
+                            ensure_alerts(db)
                             topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
                             for item in items:
                                 ident = hashlib.sha256(item["url"].encode()).hexdigest()[:32]
+                                facts = item.get("model_facts")
                                 exists = db.execute("SELECT venue FROM articles WHERE id=?", (ident,)).fetchone()
                                 if exists:
+                                    if facts is not None:
+                                        store_model_facts(db, ident, facts)
                                     if feed["kind"] == "hf_models":
                                         db.execute("UPDATE articles SET summary=? WHERE id=? AND summary<>?",
                                                    (item["summary"], ident, item["summary"]))
@@ -753,6 +764,10 @@ class News:
                                            (ident, feed["id"], feed["name"], item["title"][:500], item["url"],
                                             item["summary"][:30000], item["published"], item["score"], now, feed["category"],
                                             item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"]), int(item.get("date_only", False))))
+                                if facts is not None:
+                                    store_model_facts(db, ident, facts)
+                                if feed["last_success"]:
+                                    alert_notices.extend(record_alerts(db, ident, dict(item, category=feed["category"], source=feed["name"]), facts))
                                 matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics, feed["category"], item["venue"] or feed["default_venue"])
                                 if feed["last_success"]:
                                     for topic in matched:
@@ -761,6 +776,12 @@ class News:
                                                                   sound=topic["sound"], alert=bool(topic["alert"])))
                             db.execute("UPDATE feeds SET last_fetch=?,last_success=?,error=NULL WHERE id=?", (now, now, feed["id"]))
                             record_health(db, feed["id"], elapsed)
+                        if self.on_notice:
+                            for key, message, sound, url, topic in alert_notices:
+                                try:
+                                    self.on_notice(key, message, sound, url, topic)
+                                except Exception:
+                                    log.exception("Could not deliver advanced alert")
                         if self.on_match:
                             for event in notifications:
                                 try:
@@ -1386,6 +1407,7 @@ def make_blueprint(news):
     register_collections(bp, news, canonical_url, text_field)
     register_experiments(bp, news, canonical_url, text_field)
     register_model_updates(bp, news, public_fetch)
+    register_alerts(bp, news)
     register_health(bp, news)
     register_trends(bp, news)
     register_network(bp, news, public_fetch)

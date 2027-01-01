@@ -139,3 +139,16 @@ Open **Source Health** to inspect paused, unverified, healthy, stale and failing
 ## Model Updates
 
 Open **Model Updates** to follow a public Hugging Face repository or a publisher’s family search. You can also follow a model from Model Explorer. The first successful check establishes a baseline. Subsequent checks record revision and metadata changes or newly discovered family members. Active watches check daily and retry failures after an hour. Pause, refresh, remove, or choose a notification sound per watch. Family searches cover the 30 newest matching public cards. Revision changes may include documentation changes. No model weights are downloaded.
+
+## Advanced Alerts
+
+Open **Advanced Alerts** to edit the included interests or create a rule. Rules
+combine keyword lists, required terms, exclusions, exact source names and content
+types. Model rules can also filter by maximum parameter count, language,
+license and ungated access. Missing required model metadata does not match.
+Choose a sound, pause a rule, preview against up to 3,000 indexed articles, and
+inspect recent matches. Alerts apply to newly indexed articles after each
+feed's initial successful check. Existing topic notifications can also fire.
+These rules use local matching and require no AI model.
+
+The optional AI module plan is in [News AI roadmap](docs/news-ai-roadmap.md).

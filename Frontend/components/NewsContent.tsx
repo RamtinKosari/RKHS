@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { studioApi } from "@/lib/studio-api"
 import { cn } from "@/lib/utils"
 import { type Article, type ArticlePage, type NewsOverview, type NewsRange, newsDate, rangeStart } from "@/lib/news"
+import AdvancedAlerts from "./news/AdvancedAlerts"
 import ModelUpdates from "./news/ModelUpdates"
 import SourceHealth from "./news/SourceHealth"
 import NewsReader from "./news/NewsReader"
@@ -22,13 +23,14 @@ import ModelExplorer from "./news/ModelExplorer"
 import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections" | "health" | "modelUpdates"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections" | "health" | "modelUpdates" | "alerts"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
   { id: "unread", label: "Unread", icon: CircleDot }, { id: "saved", label: "Saved", icon: Bookmark }, { id: "favorites", label: "Favorites", icon: Star },
   { id: "offline", label: "Offline", icon: Archive }, { id: "collections", label: "Collections", icon: FolderOpen },
   { id: "health", label: "Source Health", icon: Activity },
+  { id: "alerts", label: "Advanced Alerts", icon: Radar },
   { id: "topics", label: "Topics", icon: Tags }, { id: "feeds", label: "Feeds", icon: Rss },
   { id: "researchCollections", label: "Research Collections", icon: FolderHeart },
   { id: "experiments", label: "Experiment Queue", icon: FlaskConical },
@@ -161,6 +163,7 @@ export default function NewsContent() {
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
         {section === "modelUpdates" && <ModelUpdates />}
+        {section === "alerts" && <AdvancedAlerts sources={overview?.feeds.map(f => f.name) ?? []} />}
         {section === "health" && <SourceHealth />}
         {section === "researchCollections" && <ResearchCollections onOpen={setArticle} />}
         {section === "experiments" && <ExperimentQueue />}
