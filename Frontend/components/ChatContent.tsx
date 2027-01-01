@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { Check, Copy, Download, File, FileText, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Reply, Search, Send, Smile, Trash2, UserRound, X, Languages } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { chatTextDirection } from "@/lib/chat-text-direction"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import { GroupAvatar, GroupProfile } from "./ChatGroupProfile"
@@ -98,7 +100,7 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
     {url && image && <button type="button" onClick={() => setExpanded(true)} aria-label={`Expand ${item.name}`}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></button>}
-    {url && item.mime.startsWith("video/") && <video src={url} controls className="max-h-80 max-w-full rounded-lg" />}
+    {url && item.kind !== "voice" && item.mime.startsWith("video/") && <video src={url} controls className="max-h-80 max-w-full rounded-lg" />}
     {url && item.kind === "voice" && <VoicePlayer src={url} waveform={item.waveform} duration={item.duration} seekTo={seek} />}
     {url && item.kind !== "voice" && item.mime.startsWith("audio/") && <audio ref={audioRef} src={url} controls className="max-w-full" />}
     {!ring && (item.mime.startsWith("audio/") || item.mime.startsWith("video/")) && <SpeechTranscript
@@ -107,7 +109,7 @@ function Attachment({ item, room, token, ring, ensureIdentity }: {
         if (audioRef.current) { audioRef.current.currentTime = time; void audioRef.current.play().catch(() => {}) }
       }} />}
     {ring && (item.kind === "voice" || item.mime.startsWith("audio/")) && <p className="text-xs text-muted-foreground">Server transcription is disabled for encrypted audio.</p>}
-    {url && (image || item.mime.startsWith("video/")) && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}><Maximize2 /> Expand preview</Button>}
+    {url && item.kind !== "voice" && (image || item.mime.startsWith("video/")) && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}><Maximize2 /> Expand preview</Button>}
     {expanded && url && <Modal title={item.name} close={() => setExpanded(false)} wide>
       <div className="flex items-center justify-center">
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -181,6 +183,8 @@ export default function ChatContent() {
   const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const [savedRooms, setSavedRooms] = useState<SavedRoom[]>([])
   const [rooms, setRooms] = useState<ChatRoom[]>([PUBLIC_ROOM])
+  const [publicGroups, setPublicGroups] = useState<ChatRoom[]>([])
+  const [groupVisibility, setGroupVisibility] = useState<"public" | "private">("public")
   const [rings, setRings] = useState<Record<string, Keyring>>({})
   const [active, setActive] = useState(PUBLIC_ROOM.id)
   const activeRef = useRef(PUBLIC_ROOM.id)
@@ -213,6 +217,7 @@ export default function ChatContent() {
   const [animating, setAnimating] = useState(false)
   const animationTimer = useRef<number | undefined>(undefined)
   const scroll = useRef<HTMLDivElement>(null)
+  const sendButton = useRef<HTMLButtonElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const stick = useRef(true)
@@ -222,6 +227,20 @@ export default function ChatContent() {
   const room = rooms.find((r) => r.id === active) || PUBLIC_ROOM
   const ring = rings[active]
   const token = savedRooms.find((r) => r.id === active)?.token
+  const visibleRooms = [...rooms, ...publicGroups.filter((group) => !rooms.some((r) => r.id === group.id))]
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
+    async function refresh() {
+      try {
+        const data = await chatRequest<{ rooms: ChatRoom[] }>("/groups/public", { identity })
+        if (!cancelled) setPublicGroups(data.rooms)
+      } catch { /* the chat connection reports server errors */ }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 10000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [ready, identity])
   useEffect(() => {
     if (!token || !identity || active === PUBLIC_ROOM.id) return
     let cancelled = false
@@ -375,7 +394,25 @@ export default function ChatContent() {
     setConnectionError(""); setActive(id); setMessages([]); setMore(false); setLoading(true); setUnread(false)
     setBody(""); setFiles([]); setVoiceInfo(new Map()); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
   }
+  async function openRoom(group: ChatRoom) {
+    if (group.id === PUBLIC_ROOM.id || savedRooms.some((r) => r.id === group.id)) {
+      switchRoom(group.id); return
+    }
+    if (group.private || busy) return
+    setBusy(true); setError("")
+    try {
+      const auth = await ensureIdentity()
+      const result = await chatRequest<{ room: ChatRoom; token: string }>("/groups/join-public", {
+        method: "POST", identity: auth, json: { id: group.id },
+      })
+      setRooms((p) => [...p.filter((r) => r.id !== group.id), result.room])
+      setSavedRooms((p) => [...p.filter((r) => r.id !== group.id), { id: group.id, token: result.token }])
+      switchRoom(group.id)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not join this group.") }
+    finally { setBusy(false) }
+  }
   function openDialog(d: Dialog) {
+    if (d === "create") setGroupVisibility("public")
     setFieldName(d === "name" ? name : ""); setPassword(""); setInvite(""); setCopied(false); setAvatarFile(null); setError(""); setDialog(d)
   }
   const closeDialog = useCallback(() => setDialog(null), [])
@@ -407,8 +444,12 @@ export default function ChatContent() {
         let nextRing: Keyring | undefined
         let payload: Record<string, unknown>
         if (dialog === "create") {
-          const created = await createCrypto(password)
-          nextRing = created.ring; payload = { name: fieldName.trim(), password: created.proof, crypto: created.crypto }
+          if (groupVisibility === "public") {
+            payload = { name: fieldName.trim(), visibility: "public" }
+          } else {
+            const created = await createCrypto(password)
+            nextRing = created.ring; payload = { name: fieldName.trim(), visibility: "private", password: created.proof, crypto: created.crypto }
+          }
         } else {
           const challenge = await chatRequest<{ encrypted: boolean; salt: string | null }>("/groups/challenge", {
             method: "POST", identity: auth, json: { invite: invite.trim() },
@@ -425,7 +466,10 @@ export default function ChatContent() {
         setSavedRooms((p) => [...p.filter((r) => r.id !== result.room.id), { id: result.room.id, token: result.token }])
         switchRoom(result.room.id)
         setDialog(null)
-        if (dialog === "create") { setDialog("info"); return }
+        if (dialog === "create") {
+          if (!result.room.private) setPublicGroups((p) => [result.room, ...p.filter((r) => r.id !== result.room.id)])
+          setDialog("info"); return
+        }
       }
       setDialog(null)
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save chat settings.") } finally { setBusy(false) }
@@ -438,7 +482,7 @@ export default function ChatContent() {
     } catch (e) { setError(e instanceof Error ? e.message : "Could not remove profile image.") } finally { setBusy(false) }
   }
   async function leave() {
-    if (!token || !window.confirm("Leave this private group? You will need its invite and password to rejoin.")) return
+    if (!token || !window.confirm(room.private ? "Leave this private group? You will need its invite and password to rejoin." : "Leave this public group? You can join it again anytime.")) return
     setBusy(true)
     try {
       await chatRequest(roomPath(active) + "/leave", { method: "POST", token, identity })
@@ -575,17 +619,17 @@ export default function ChatContent() {
               {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</Button>
           </div>
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overflow-x-hidden p-2">
-            {rooms.map((r) => <button key={r.id} title={r.name} aria-label={r.name} aria-current={active === r.id ? "page" : undefined}
+            {visibleRooms.map((r) => <button type="button" key={r.id} title={r.name} aria-label={r.name} aria-current={active === r.id ? "page" : undefined}
               className={cn("flex w-full items-center gap-2 rounded-lg text-left text-sm transition-colors", collapsed ? "justify-center py-1" : "px-2 py-1.5",
                 active === r.id ? "bg-sky-500/15 font-medium text-foreground" : "text-muted-foreground hover:bg-muted")}
-              onClick={() => switchRoom(r.id)}>
+              onClick={() => void openRoom(r)}>
               <GroupAvatar room={r} token={savedRooms.find((saved) => saved.id === r.id)?.token} />
               {!collapsed && <span className="truncate animate-in fade-in duration-200 motion-reduce:animate-none">{r.name}</span>}
             </button>)}
           </div>
           <div className="space-y-1 border-t p-2">
             <Button variant="ghost" size={collapsed ? "icon" : "sm"} className={collapsed ? "mx-auto flex" : "w-full justify-start"}
-              title="Create private group" aria-label="Create private group" disabled={!ready || busy} onClick={() => openDialog("create")}><Plus />{!collapsed && "Create group"}</Button>
+              title="Create group" aria-label="Create group" disabled={!ready || busy} onClick={() => openDialog("create")}><Plus />{!collapsed && "Create group"}</Button>
             <Button variant="ghost" size={collapsed ? "icon" : "sm"} className={collapsed ? "mx-auto flex" : "w-full justify-start"}
               title="Join a group" aria-label="Join a group" disabled={!ready || busy} onClick={() => openDialog("join")}><LockKeyhole />{!collapsed && "Join group"}</Button>
             <button type="button" title={name} aria-label="Manage your profile" onClick={() => openDialog("name")}
@@ -599,38 +643,43 @@ export default function ChatContent() {
       <ResizablePanel id="chat-room" minSize="38%">
       <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background/50">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b bg-card px-3">
-          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" disabled={!room.private}
-            onClick={() => openDialog("info")} title={room.private ? "Group profile" : "Public chat"}>
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" disabled={room.id === PUBLIC_ROOM.id}
+            onClick={() => openDialog("info")} title={room.id === PUBLIC_ROOM.id ? "Public chat" : "Group profile"}>
             <GroupAvatar room={room} token={token} className="size-8" />
             <span className="truncate text-sm font-semibold">{room.name}</span>
             {room.crypto && <LockKeyhole className="size-3.5 shrink-0 text-muted-foreground" aria-label="End-to-end encrypted" />}
           </button>
           <Button variant="ghost" size="icon-sm" aria-label="Search messages" onClick={() => { setSearchOpen(!searchOpen); setQuery(""); setResults(null) }}><Search /></Button>
-          {(!room.private || room.owner) && <Button variant="ghost" size="icon-sm" aria-label="Clear chat history" onClick={() => openDialog("clear")}><Trash2 /></Button>}
-          {room.private && <Button variant="ghost" size="icon-sm" aria-label="Group info" onClick={() => openDialog("info")}><UserRound /></Button>}
+          {(room.id === PUBLIC_ROOM.id || room.owner) && <Button variant="ghost" size="icon-sm" aria-label="Clear chat history" onClick={() => openDialog("clear")}><Trash2 /></Button>}
+          {room.id !== PUBLIC_ROOM.id && <Button variant="ghost" size="icon-sm" aria-label="Group info" onClick={() => openDialog("info")}><UserRound /></Button>}
         </header>
         {searchOpen && <div className="border-b p-2"><Input autoFocus placeholder="Search message text…" value={query} onChange={(e) => setQuery(e.target.value)} /></div>}
-        <div ref={scroll} className="flex-1 space-y-4 overflow-y-auto p-3 sm:p-5" onScroll={() => {
+        <ScrollArea className="chat-message-scroll min-h-0 flex-1" viewportRef={scroll} onViewportScroll={() => {
           const el = scroll.current
           if (el) { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70; if (stick.current) setUnread(false) }
         }}>
+          <div className="flex min-h-full flex-col gap-4 p-3 sm:p-5">
           {!searchOpen && more && <div className="text-center"><Button variant="outline" size="sm" disabled={busy} onClick={() => void older()}>Load older messages</Button></div>}
           {room.crypto && !ring && <div className="space-y-2 text-center"><LockKeyhole className="mx-auto size-6" />
             <p className="text-sm">Unlock this encrypted room to read messages.</p>
             <Button onClick={() => openDialog("unlock")}>Unlock room</Button></div>}
           {loading && (!room.crypto || ring) && <p className="text-center text-sm text-muted-foreground">Loading messages…</p>}
           {!loading && searchOpen && query.trim() && results?.length === 0 && <p className="text-center text-sm text-muted-foreground">No matching messages.</p>}
-          {!loading && (!room.crypto || ring) && !(searchOpen && query.trim()) && !messages.length && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+          {!loading && (!room.crypto || ring) && !(searchOpen && query.trim()) && !messages.length && <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
             <MessageCircle className="size-8" /><p className="text-sm">No messages yet. Start the conversation.</p></div>}
           {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token} ring={ring} ensureIdentity={ensureIdentity}
             onReply={(item) => { setReply(item); setEditing(null); composer.current?.focus() }}
             onEdit={(item) => { setEditing(item); setReply(null); setBody(item.body); setFiles([]); composer.current?.focus() }}
             onDelete={(item) => void remove(item)} onReact={(item, emoji) => void react(item, emoji)} />)}
-        </div>
+          </div>
+        </ScrollArea>
         {unread && <button className="bg-primary/10 py-1 text-xs text-primary" onClick={() => {
           stick.current = true; setUnread(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
         }}>New messages · Jump to latest</button>}
-        <form className={cn("border-t bg-card px-2 py-1.5 sm:px-3", drop && "bg-sky-500/10")} onSubmit={(e) => void send(e)}
+        <form className={cn("border-t bg-card px-2 py-1.5 sm:px-3", drop && "bg-sky-500/10")} onSubmit={(e) => {
+          e.preventDefault()
+          if ((e.nativeEvent as SubmitEvent).submitter === sendButton.current) void send(e)
+        }}
           onDragOver={(e) => { e.preventDefault(); setDrop(true) }} onDragLeave={() => setDrop(false)}
           onDrop={(e) => { e.preventDefault(); setDrop(false); if (!editing) addFiles(e.dataTransfer.files) }}>
           {(reply || editing) && <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border-l-2 border-sky-500 bg-muted px-3 py-1 text-xs">
@@ -643,7 +692,7 @@ export default function ChatContent() {
           <div className="flex flex-wrap items-end gap-1">
             <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
             <Button type="button" variant="ghost" size="icon-sm" title="Attach files" aria-label="Attach files" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Paperclip /></Button>
-            <textarea ref={composer} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={1}
+            <textarea ref={composer} dir={chatTextDirection(body)} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={1}
               placeholder={editing ? "Edit your message…" : "Write a message…"} className="chat-composer block min-w-32 flex-1 resize-none rounded-lg bg-muted/50 px-3 py-1.5 text-sm outline-none focus:ring-1 focus:ring-sky-500 placeholder:text-muted-foreground"
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && speechPreview === null) { e.preventDefault(); void send(e) } }} />
             {!editing && <VoiceRecorder key={`voice-${active}`} disabled={busy || speechPreview !== null} onError={setError} onRecorded={(file, info) => {
@@ -651,20 +700,20 @@ export default function ChatContent() {
             }} />}
             {!editing && !room.crypto && <LiveDictation key={`dictation-${active}`} ensureIdentity={ensureIdentity} onError={setError} onPreview={setSpeechPreview}
               onText={(text) => setBody((p) => (p ? p.trimEnd() + " " : "") + text)} />}
-            <Button type="submit" aria-label={editing ? "Save message" : "Send message"} className="rounded-lg bg-sky-600 text-white hover:bg-sky-700" disabled={!ready || busy || speechPreview !== null || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> <span className="hidden sm:inline">{editing ? "Save" : "Send"}</span></Button>
+            <Button ref={sendButton} type="submit" aria-label={editing ? "Save message" : "Send message"} className="rounded-lg bg-sky-600 text-white hover:bg-sky-700" disabled={!ready || busy || speechPreview !== null || (!!room.crypto && !ring) || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> <span className="hidden sm:inline">{editing ? "Save" : "Send"}</span></Button>
           </div>
           {speechPreview !== null && <div className="mb-2 rounded-lg bg-sky-500/10 px-3 py-2 text-sm" aria-live="polite">
             <span className="mr-2 inline-flex items-center gap-1.5 text-xs font-medium text-sky-500"><span className="size-2 animate-pulse rounded-full bg-sky-500" /> Listening</span>
-            <span className="text-muted-foreground">{speechPreview || "Speak now…"}</span>
+            <span dir={chatTextDirection(speechPreview)} className="text-muted-foreground">{speechPreview || "Speak now…"}</span>
           </div>}
         </form>
       </section>
       </ResizablePanel>
     </ResizablePanelGroup>
-    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : dialog === "unlock" ? "Unlock encrypted room" : dialog === "upgrade" ? "Enable encryption" : "Private group info"} close={closeDialog}>
+    {dialog && <Modal title={dialog === "create" ? "Create group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : dialog === "clear" ? "Clear chat history" : dialog === "unlock" ? "Unlock encrypted room" : dialog === "upgrade" ? "Enable encryption" : "Group info"} close={closeDialog}>
       {dialog === "clear" ? <form className="space-y-3" onSubmit={(e) => void clearHistory(e)}>
         <p className="text-sm text-destructive">Permanently remove every message and attachment in this room for everyone.</p>
-        {!room.private && <label className="block space-y-1 text-sm"><span>Server chat admin token</span>
+        {room.id === PUBLIC_ROOM.id && <label className="block space-y-1 text-sm"><span>Server chat admin token</span>
           <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" /></label>}
         <label className="block space-y-1 text-sm"><span>Type CLEAR to confirm</span>
           <Input required value={fieldName} onChange={(e) => setFieldName(e.target.value)} /></label>
@@ -672,11 +721,14 @@ export default function ChatContent() {
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </form> : dialog === "info" ? <div className="space-y-3">
         {token && <GroupProfile key={room.id} room={room} token={token} identity={identity} onUpdate={(updated) => setRooms((p) => p.map((r) => r.id === updated.id ? updated : r))} />}
-        <p className="border-t pt-3 text-sm text-muted-foreground">Share this invite code and the group password with the people you want to join.</p>
-        <Input id="chat-invite" readOnly value={room.invite || ""} onFocus={(e) => e.target.select()} />
-        <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copyInvite()}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy invite"}</Button>
-          {room.owner && !room.crypto && <Button variant="outline" onClick={() => openDialog("upgrade")}><LockKeyhole /> Enable encryption</Button>}
-          {room.owner && <Button variant="outline" onClick={() => openDialog("password")}><LockKeyhole /> Change password</Button>}
+        {room.private && <>
+          <p className="border-t pt-3 text-sm text-muted-foreground">Share this invite code and the group password with the people you want to join.</p>
+          <Input id="chat-invite" readOnly value={room.invite || ""} onFocus={(e) => e.target.select()} />
+        </>}
+        {!room.private && <p className="text-sm text-muted-foreground">Anyone with server access can join and read this group.</p>}
+        <div className="flex flex-wrap gap-2">{room.private && <Button variant="outline" onClick={() => void copyInvite()}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy invite"}</Button>}
+          {room.private && room.owner && !room.crypto && <Button variant="outline" onClick={() => openDialog("upgrade")}><LockKeyhole /> Enable encryption</Button>}
+          {room.private && room.owner && <Button variant="outline" onClick={() => openDialog("password")}><LockKeyhole /> Change password</Button>}
           <Button variant="destructive" disabled={busy} onClick={() => void leave()}><LogOut /> Leave group</Button></div>
       </div> : <form onSubmit={(e) => void submitDialog(e)} className="space-y-3">
         {(dialog === "create" || dialog === "name") && <label className="block space-y-1 text-sm"><span>{dialog === "name" ? "Your name" : "Group name"}</span>
@@ -693,10 +745,23 @@ export default function ChatContent() {
         </div>}
         {dialog === "join" && <label className="block space-y-1 text-sm"><span>Invite code</span>
           <Input autoFocus required maxLength={128} value={invite} onChange={(e) => setInvite(e.target.value)} /></label>}
-        {dialog !== "name" && <label className="block space-y-1 text-sm"><span>Group password</span>
+        {dialog === "create" && <div className="space-y-2">
+          <p className="text-sm font-medium">Group visibility</p>
+          <div className="grid grid-cols-2 gap-2">
+            {(["public", "private"] as const).map((visibility) => <button key={visibility} type="button" aria-pressed={groupVisibility === visibility}
+              className={cn("rounded-lg border p-3 text-left text-sm transition-colors", groupVisibility === visibility ? "border-sky-500 bg-sky-500/10" : "hover:bg-muted")}
+              onClick={() => { setGroupVisibility(visibility); setPassword("") }}>
+              <span className="block font-medium">{visibility === "public" ? "Public" : "Private"}</span>
+              <span className="text-xs text-muted-foreground">{visibility === "public" ? "Anyone can join" : "Password and encryption"}</span>
+            </button>)}
+          </div>
+        </div>}
+        {dialog !== "name" && (dialog !== "create" || groupVisibility === "private") && <label className="block space-y-1 text-sm"><span>Group password</span>
           <Input required type="password" autoComplete={dialog === "create" ? "new-password" : "current-password"} minLength={8} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
         {dialog === "password" && <p className="text-sm text-muted-foreground">Changing the password creates a new invite and revokes other sessions. Share the new invite and password with members you want to keep.</p>}
-        {dialog === "create" && <p className="text-xs text-muted-foreground">New groups encrypt messages and files in your browser. Use a strong password and HTTPS.</p>}
+        {dialog === "create" && <p className="text-xs text-muted-foreground">{groupVisibility === "private"
+          ? "Private groups encrypt messages and files in your browser. Use a strong password and HTTPS."
+          : "Public groups are listed for everyone with server access. Messages are readable by the server."}</p>}
         {dialog === "upgrade" && <p className="text-sm text-amber-500">New messages will be encrypted. Existing history and previously stored copies remain server-readable. Other members must rejoin with the new invite and password.</p>}
         {dialog === "unlock" && <p className="text-xs text-muted-foreground">Your password unlocks the room key locally. It is not sent to the server.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

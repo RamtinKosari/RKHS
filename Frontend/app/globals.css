@@ -242,3 +242,24 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-panels-animate [data-panel] { transition: none; }
 }
+
+/* The chat viewport owns scrolling; the page stays within the screen. */
+.chat-message-scroll [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+  min-width: 0 !important;
+  width: 100%;
+  min-height: 100%;
+}
+.chat-message-scroll [data-slot="scroll-area-scrollbar"] {
+  width: 8px;
+  padding: 2px 2px 2px 0;
+  border: 0;
+}
+.chat-message-scroll [data-slot="scroll-area-thumb"] {
+  background: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+}
+.chat-message-scroll [data-slot="scroll-area-thumb"]:hover {
+  background: var(--muted-foreground);
+}
+.chat-markdown[dir="rtl"], .chat-transcript[dir="rtl"] { text-align: right; }
+.chat-code[dir="ltr"] { text-align: left; }

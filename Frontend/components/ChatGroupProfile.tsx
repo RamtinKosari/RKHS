@@ -12,7 +12,7 @@ type Member = { id: string; name: string; owner: boolean; avatar: string | null 
 export function GroupAvatar({ room, token, className }: { room: ChatRoom; token?: string; className?: string }) {
   const [url, setUrl] = useState("")
   useEffect(() => {
-    if (!room.avatarVersion || !token) return
+    if (!room.avatarVersion || (room.private && !token)) return
     const controller = new AbortController()
     let objectUrl = ""
     fetch(`/api/chat/rooms/${encodeURIComponent(room.id)}/avatar?v=${encodeURIComponent(room.avatarVersion)}`, {
@@ -24,10 +24,10 @@ export function GroupAvatar({ room, token, className }: { room: ChatRoom; token?
       if (!controller.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
     }).catch(() => {})
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl("") }
-  }, [room.id, room.avatarVersion, token])
+  }, [room.id, room.private, room.avatarVersion, token])
   return <span className={cn("flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sky-500/15 text-sm font-semibold text-sky-600 dark:text-sky-400", className)}>
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    {url ? <img src={url} alt="" className="size-full object-cover" /> : room.private ? Array.from(room.name.trim()).slice(0, 2).join("").toUpperCase() : <Users className="size-4" />}
+    {url ? <img src={url} alt="" className="size-full object-cover" /> : room.id !== "public" ? Array.from(room.name.trim()).slice(0, 2).join("").toUpperCase() : <Users className="size-4" />}
   </span>
 }
 
@@ -76,7 +76,7 @@ export function GroupProfile({ room, token, identity, onUpdate }: {
     <div className="flex items-center gap-3">
       <GroupAvatar room={room} token={token} className="size-16 text-xl" />
       <div className="min-w-0 flex-1"><h3 className="break-words font-semibold">{room.name}</h3>
-        <p className="text-xs text-muted-foreground">{room.crypto ? "End-to-end encrypted" : "Private group"}</p></div>
+        <p className="text-xs text-muted-foreground">{room.crypto ? "End-to-end encrypted" : room.private ? "Private group" : "Public group"}</p></div>
       {room.owner && !editing && <Button variant="outline" size="sm" onClick={() => { setName(room.name); setDescription(room.description || ""); setEditing(true) }}>Edit profile</Button>}
     </div>
     {editing ? <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void save() }}>

@@ -24,9 +24,9 @@ export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50">
+    <div className={`${activeTab === "chat" ? "flex h-dvh flex-col overflow-hidden" : "min-h-screen"} bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50`}>
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-50 border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
+      <header className="sticky top-0 z-50 shrink-0 border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
         <div className="mx-auto flex h-12 items-center justify-between gap-2 px-3 sm:px-5">
           <div className="flex items-center gap-3 shrink-0">
             <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-700 dark:from-zinc-100 dark:to-zinc-400 flex items-center justify-center shadow-sm">
@@ -82,7 +82,7 @@ export default function AppShell() {
       </header>
 
       {/* Main Content Area */}
-      <main className={activeTab === "chat" ? "h-[calc(100dvh-3rem)] min-h-0" : "p-6 md:p-10"}>
+      <main className={activeTab === "chat" ? "min-h-0 flex-1 overflow-hidden" : "p-6 md:p-10"}>
         {activeTab === "storage" && (
           <ErrorBoundary
             fallback={

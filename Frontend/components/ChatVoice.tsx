@@ -1,15 +1,55 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import { Mic, Pause, Play, Square, X, AudioLines } from "lucide-react"
+import { Fragment, useEffect, useRef, useState } from "react"
+import { Mic, Pause, Play, Square, X, AudioLines, Languages } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { chatTextDirection, isLatinSpeechWord } from "@/lib/chat-text-direction"
 import { chatRequest } from "@/lib/chat"
 import { cn } from "@/lib/utils"
 
 export type VoiceInfo = { kind: "voice"; duration: number; waveform: number[] }
-export type SpeechWord = { text: string; start: number; end: number }
+export type SpeechWord = { text: string; start: number; end: number; join?: boolean }
 export type Transcript = { text: string; words: SpeechWord[] }
 export const SPEECH_LANGUAGES = [{ code: "en", name: "English" }, { code: "fa", name: "Persian" }, { code: "de", name: "German" }]
+
+function SpeechLanguageSelect({ value, onChange, disabled, label }: {
+  value: string; onChange: (value: string) => void; disabled?: boolean; label: string
+}) {
+  return <Select value={value} onValueChange={onChange} disabled={disabled}>
+    <SelectTrigger type="button" size="sm" aria-label={label} className="gap-1.5 border-border bg-muted/40 text-xs">
+      <Languages className="size-3.5 text-muted-foreground" /><SelectValue />
+    </SelectTrigger>
+    <SelectContent position="popper" side="top" align="start">
+      {SPEECH_LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{language.name}</SelectItem>)}
+    </SelectContent>
+  </Select>
+}
+
+function TranscriptWords({ words, direction, onSeek }: {
+  words: SpeechWord[]; direction: "rtl" | "ltr"; onSeek: (time: number) => void
+}) {
+  // Keep consecutive English words together as an LTR run inside Persian text.
+  const runs: { latin: boolean; words: SpeechWord[] }[] = []
+  for (const word of words) {
+    const latin = direction === "rtl" && isLatinSpeechWord(word.text)
+    const previous = runs.at(-1)
+    if (previous?.latin === latin) previous.words.push(word)
+    else runs.push({ latin, words: [word] })
+  }
+  return <div dir={direction} className="chat-transcript text-xs leading-7">
+    {runs.map((run, i) => <Fragment key={i}>
+      {i > 0 && !run.words[0].join && " "}
+      <span dir={run.latin ? "ltr" : undefined} className={run.latin ? "inline-block" : undefined}>
+        {run.words.map((word, j) => <Fragment key={j}>
+          {j > 0 && !word.join && " "}
+          <button type="button" title={`Seek to ${clock(word.start)}`} onClick={() => onSeek(word.start)}
+            className="rounded bg-muted px-1 hover:bg-muted/70"><bdi>{word.text}</bdi></button>
+        </Fragment>)}
+      </span>
+    </Fragment>)}
+  </div>
+}
 
 function microphone() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access requires HTTPS or localhost.")
@@ -59,7 +99,7 @@ export function VoicePlayer({ src, waveform, duration = 0, seekTo }: { src: stri
     <audio ref={audio} src={src} onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
       onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setLength(e.currentTarget.duration) }}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); setTime(0) }} />
-    <Button size="icon-sm" variant="ghost" aria-label={playing ? "Pause voice message" : "Play voice message"} onClick={() => {
+    <Button type="button" size="icon-sm" variant="ghost" aria-label={playing ? "Pause voice message" : "Play voice message"} onClick={() => {
       if (!audio.current) return
       if (playing) audio.current.pause()
       else void audio.current.play().catch(() => setPlaying(false))
@@ -260,10 +300,7 @@ export function LiveDictation({ ensureIdentity, onText, onError, onPreview }: {
   }
   useEffect(() => { stopRef.current = stop })
   return <div className="flex items-center gap-1">
-    <select aria-label="Speech language" title="Dictation language" value={language} disabled={running || starting} onChange={(e) => setLanguage(e.target.value)}
-      className="max-w-20 rounded-md bg-transparent px-1 py-1 text-xs text-muted-foreground">
-      {SPEECH_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-    </select>
+    <SpeechLanguageSelect label="Speech language" value={language} onChange={setLanguage} disabled={running || starting} />
     <Button type="button" size="sm" variant={running ? "destructive" : "ghost"} disabled={starting}
       title={running ? "Stop dictation" : "Start live dictation"} aria-label={running ? "Stop dictation" : "Start live dictation"}
       onClick={() => void (running ? stop() : start())}>
@@ -300,14 +337,13 @@ export function SpeechTranscript({ load, ensureIdentity, onSeek }: {
   }
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
-      <select aria-label="Transcription language" value={language} onChange={(e) => setLanguage(e.target.value)} className="rounded border bg-background px-2 py-1 text-xs">
-        {SPEECH_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-      </select>
+      <SpeechLanguageSelect label="Transcription language" value={language} onChange={setLanguage} disabled={busy} />
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void transcribe()}>{busy ? "Transcribing…" : "Transcribe locally"}</Button>
     </div>
-    {result && <div className="space-y-1 rounded-lg border p-2 text-sm"><p className="whitespace-pre-wrap">{result.text || "No speech detected."}</p>
-      <div className="flex flex-wrap gap-1">{result.words.map((word, i) => <button key={i} type="button" title={`Seek to ${clock(word.start)}`}
-        className="rounded bg-muted px-1 text-xs" onClick={() => onSeek(word.start)}>{word.text}</button>)}</div></div>}
+    {result && <div className="space-y-2 rounded-lg border p-2 text-sm">
+      <p dir={chatTextDirection(result.text, language)} lang={language} className="chat-transcript whitespace-pre-wrap text-start">{result.text || "No speech detected."}</p>
+      <TranscriptWords words={result.words} direction={chatTextDirection(result.text, language)} onSeek={onSeek} />
+    </div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </div>
 }
