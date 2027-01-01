@@ -65,6 +65,40 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/messages", headers=bob).status_code, 403)
         self.assertEqual(self.client.get(self.base + "/rooms/public/messages").json["messages"], [])
 
+    def test_group_profile_members_and_permissions(self):
+        room, alice = self.group()
+        path = self.base + "/rooms/" + room["id"]
+        joined = self.client.post(self.base + "/groups/join", headers=self.bob,
+            json={"invite": room["invite"], "password": "secret-password"})
+        bob = {**self.bob, "X-Chat-Token": joined.json["token"]}
+        self.assertEqual(self.client.patch(path + "/profile", headers=bob,
+            json={"name": "Bad", "description": ""}).status_code, 403)
+        updated = self.client.patch(path + "/profile", headers=alice,
+            json={"name": "Renamed", "description": "A discussion group"})
+        self.assertEqual(updated.json["room"]["name"], "Renamed")
+        self.assertEqual(self.client.get(path, headers=bob).json["description"], "A discussion group")
+        image = b"\x89PNG\r\n\x1a\n" + b"test"
+        self.assertEqual(self.client.post(path + "/avatar", headers=bob,
+            data={"file": (io.BytesIO(image), "group.png")}).status_code, 403)
+        upload = self.client.post(path + "/avatar", headers=alice,
+            data={"file": (io.BytesIO(image), "group.png")})
+        self.assertTrue(upload.json["avatarVersion"])
+        self.assertEqual(self.client.get(path + "/avatar").status_code, 403)
+        response = self.client.get(path + "/avatar", headers=bob)
+        self.assertEqual(response.data, image)
+        response.close()
+        self.assertEqual(self.client.post(path + "/avatar", headers=alice,
+            data={"file": (io.BytesIO(b"<svg/>"), "bad.svg")}).status_code, 400)
+        members = self.client.get(path + "/members", headers=bob).json["members"]
+        self.assertEqual({m["name"] for m in members}, {"Alice", "Bob"})
+        self.assertTrue(next(m for m in members if m["name"] == "Alice")["owner"])
+        self.assertEqual(self.client.get(path, headers={**self.bob, "X-Chat-Token": alice["X-Chat-Token"]}).status_code, 403)
+        self.assertEqual(self.client.delete(path + "/avatar", headers=alice).status_code, 200)
+        self.assertEqual(self.client.get(path + "/avatar", headers=bob).status_code, 404)
+        self.client.post(path + "/leave", headers=bob)
+        members = self.client.get(path + "/members", headers=alice).json["members"]
+        self.assertEqual([m["name"] for m in members], ["Alice"])
+
     def test_encrypted_room_rejects_plaintext(self):
         config = {"version": 1, "salt": base64.b64encode(b"s" * 16).decode(),
                   "envelope": base64.b64encode(b"e" * 48).decode()}

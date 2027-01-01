@@ -112,10 +112,16 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 CREATE TABLE IF NOT EXISTS rooms (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL,
- invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id), crypto_json TEXT
+ invite TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES identities(id), crypto_json TEXT,
+ description TEXT NOT NULL DEFAULT '', avatar_file TEXT, avatar_mime TEXT, avatar_version TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
- token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL
+ token_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id), expires REAL NOT NULL,
+ identity_id TEXT REFERENCES identities(id)
+);
+CREATE TABLE IF NOT EXISTS room_members (
+ room_id TEXT NOT NULL REFERENCES rooms(id), identity_id TEXT NOT NULL REFERENCES identities(id),
+ joined_at TEXT NOT NULL, PRIMARY KEY(room_id, identity_id)
 );
 CREATE TABLE IF NOT EXISTS messages (
  id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, author_id TEXT NOT NULL REFERENCES identities(id),
@@ -166,6 +172,16 @@ def make_blueprint(data_dir=None):
                                 conn.execute(f"ALTER TABLE attachments ADD COLUMN {column} {sql_type}")
                         if "crypto_json" not in {r[1] for r in conn.execute("PRAGMA table_info(rooms)")}:
                             conn.execute("ALTER TABLE rooms ADD COLUMN crypto_json TEXT")
+                        room_columns = {r[1] for r in conn.execute("PRAGMA table_info(rooms)")}
+                        for column, definition in (("description", "TEXT NOT NULL DEFAULT ''"), ("avatar_file", "TEXT"),
+                                                   ("avatar_mime", "TEXT"), ("avatar_version", "TEXT")):
+                            if column not in room_columns:
+                                conn.execute(f"ALTER TABLE rooms ADD COLUMN {column} {definition}")
+                        if "identity_id" not in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
+                            conn.execute("ALTER TABLE sessions ADD COLUMN identity_id TEXT REFERENCES identities(id)")
+                        conn.execute("""INSERT OR IGNORE INTO room_members(room_id,identity_id,joined_at)
+                                        SELECT id,owner_id,created_at FROM rooms""")
+                        (root / "group-avatars").mkdir(exist_ok=True, mode=0o700)
                         (root / "avatars").mkdir(exist_ok=True, mode=0o700)
                         # Remove legacy tombstones and their reply previews.
                         conn.execute("UPDATE messages SET reply_to=NULL WHERE reply_to IN (SELECT id FROM messages WHERE deleted=1)")
@@ -229,24 +245,42 @@ def make_blueprint(data_dir=None):
             raise ChatError("Chat identity expired. Create a new identity.", 401)
         return row
 
+    def room_info(row, viewer=None):
+        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"],
+                "owner": row["owner_id"] == viewer, "description": row["description"],
+                "avatarVersion": row["avatar_version"],
+                "crypto": json.loads(row["crypto_json"]) if row["crypto_json"] else None}
+
+    def add_member(conn, room_id, user_id):
+        conn.execute("INSERT OR IGNORE INTO room_members VALUES (?,?,?)", (room_id, user_id, _now()))
+
     def room_access(conn, room_id):
         if room_id == PUBLIC:
             return {"id": PUBLIC, "name": "Public chat", "private": False}
         token = request.headers.get("X-Chat-Token", "")
         if not token or len(token) > 128:
             raise ChatError("Private room access required.", 403)
-        row = conn.execute("""SELECT r.* FROM rooms r JOIN sessions s ON s.room_id=r.id
+        row = conn.execute("""SELECT r.*, s.identity_id AS session_user FROM rooms r JOIN sessions s ON s.room_id=r.id
                            WHERE r.id=? AND s.token_hash=? AND s.expires>?""",
                            (room_id, _hash(token), time.time())).fetchone()
         if not row:
             raise ChatError("Private room access expired or is invalid.", 403)
-        return {"id": row["id"], "name": row["name"], "private": True, "invite": row["invite"],
-                "owner": row["owner_id"] == viewer_id(conn),
-                "crypto": json.loads(row["crypto_json"]) if row["crypto_json"] else None}
+        viewer = viewer_id(conn)
+        if viewer and row["session_user"] and viewer != row["session_user"]:
+            raise ChatError("This room session belongs to another identity.", 403)
+        # Bind pre-profile sessions the first time their authenticated owner uses them.
+        if viewer and not row["session_user"]:
+            conn.execute("UPDATE sessions SET identity_id=? WHERE token_hash=?", (viewer, _hash(token)))
+        if viewer and not conn.execute("SELECT 1 FROM room_members WHERE room_id=? AND identity_id=?",
+                                       (room_id, viewer)).fetchone():
+            add_member(conn, room_id, viewer)
+        return room_info(row, viewer)
 
-    def session(conn, room_id):
+    def session(conn, room_id, user_id):
         token = secrets.token_urlsafe(32)
-        conn.execute("INSERT INTO sessions VALUES (?,?,?)", (_hash(token), room_id, time.time() + SESSION_SECONDS))
+        conn.execute("INSERT INTO sessions(token_hash,room_id,expires,identity_id) VALUES (?,?,?,?)",
+                     (_hash(token), room_id, time.time() + SESSION_SECONDS, user_id))
+        add_member(conn, room_id, user_id)
         return token
 
     def serialize(conn, row, viewer=None):
@@ -420,9 +454,10 @@ def make_blueprint(data_dir=None):
             user = identity(conn)
             conn.execute("INSERT INTO rooms(id,name,password_hash,invite,created_at,owner_id,crypto_json) VALUES (?,?,?,?,?,?,?)",
                          (room_id, name, generate_password_hash(password), invite, _now(), user["id"], crypto))
-            token = session(conn, room_id)
-        return jsonify(room={"id": room_id, "name": name, "private": True, "invite": invite, "owner": True,
-                             "crypto": json.loads(crypto) if crypto else None}, token=token), 201
+            token = session(conn, room_id, user["id"])
+            room = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            info = room_info(room, user["id"])
+        return jsonify(room=info, token=token), 201
 
     @bp.post("/groups/challenge")
     def group_challenge():
@@ -449,10 +484,9 @@ def make_blueprint(data_dir=None):
             room = conn.execute("SELECT * FROM rooms WHERE invite=?", (invite.strip(),)).fetchone()
             if not room or not check_password_hash(room["password_hash"], password):
                 raise ChatError("Invalid invite or password.", 403)
-            token = session(conn, room["id"])
-        return jsonify(room={"id": room["id"], "name": room["name"], "private": True, "invite": room["invite"],
-                             "owner": room["owner_id"] == user["id"],
-                             "crypto": json.loads(room["crypto_json"]) if room["crypto_json"] else None}, token=token)
+            token = session(conn, room["id"], user["id"])
+            info = room_info(room, user["id"])
+        return jsonify(room=info, token=token)
 
     @bp.post("/rooms/<room_id>/password")
     def rotate_password(room_id):
@@ -475,8 +509,99 @@ def make_blueprint(data_dir=None):
                          (generate_password_hash(password), invite, crypto, room_id))
             conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash<>?",
                          (room_id, _hash(request.headers.get("X-Chat-Token", ""))))
-            return jsonify(room={"id": room_id, "name": room["name"], "private": True, "invite": invite, "owner": True,
-                                 "crypto": json.loads(crypto) if crypto else None})
+            conn.execute("DELETE FROM room_members WHERE room_id=? AND identity_id<>?", (room_id, user["id"]))
+            updated = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            return jsonify(room=room_info(updated, user["id"]))
+
+    def group_owner(conn, room_id):
+        if room_id == PUBLIC:
+            raise ChatError("The public room has no editable profile.")
+        info = room_access(conn, room_id)
+        user = identity(conn)
+        if not info["owner"]:
+            raise ChatError("Only the group creator can edit its profile.", 403)
+        return user
+
+    @bp.patch("/rooms/<room_id>/profile")
+    def update_group_profile(room_id):
+        data = _json()
+        name = data.get("name")
+        description = data.get("description", "")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64 or any(ord(c) < 32 for c in name):
+            raise ChatError("Group names must contain 1 to 64 characters.")
+        if not isinstance(description, str) or len(description) > 500 or any(ord(c) < 32 and c not in "\n\t" for c in description):
+            raise ChatError("Descriptions must be at most 500 characters.")
+        with database() as conn:
+            group_owner(conn, room_id)
+            conn.execute("UPDATE rooms SET name=?,description=? WHERE id=?", (name.strip(), description.strip(), room_id))
+            row = conn.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            return jsonify(room=room_info(row, viewer_id(conn)))
+
+    @bp.post("/rooms/<room_id>/avatar")
+    def upload_group_avatar(room_id):
+        if request.content_length and request.content_length > 3 * 1024 * 1024:
+            raise ChatError("Group images must be at most 2 MB.", 413)
+        file = request.files.get("file")
+        if not file:
+            raise ChatError("Choose a group image.")
+        data = file.stream.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
+            raise ChatError("Group images must be at most 2 MB.", 413)
+        mime = _media_type(data[:32], "")
+        if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            raise ChatError("Use a PNG, JPEG, WebP or GIF image.")
+        filename, version = uuid.uuid4().hex, uuid.uuid4().hex
+        path = root / "group-avatars" / filename
+        with database() as conn:
+            group_owner(conn, room_id)
+            old = conn.execute("SELECT avatar_file FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
+            try:
+                path.write_bytes(data)
+                conn.execute("UPDATE rooms SET avatar_file=?,avatar_mime=?,avatar_version=? WHERE id=?",
+                             (filename, mime, version, room_id))
+                conn.commit()
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            if old:
+                (root / "group-avatars" / old).unlink(missing_ok=True)
+        return jsonify(avatarVersion=version)
+
+    @bp.delete("/rooms/<room_id>/avatar")
+    def delete_group_avatar(room_id):
+        with database() as conn:
+            group_owner(conn, room_id)
+            old = conn.execute("SELECT avatar_file FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
+            conn.execute("UPDATE rooms SET avatar_file=NULL,avatar_mime=NULL,avatar_version=NULL WHERE id=?", (room_id,))
+            conn.commit()
+            if old:
+                (root / "group-avatars" / old).unlink(missing_ok=True)
+        return jsonify(avatarVersion=None)
+
+    @bp.get("/rooms/<room_id>/avatar")
+    def group_avatar(room_id):
+        if room_id == PUBLIC:
+            raise ChatError("Group image not found.", 404)
+        with database() as conn:
+            room_access(conn, room_id)
+            row = conn.execute("SELECT avatar_file,avatar_mime FROM rooms WHERE id=?", (room_id,)).fetchone()
+            if not row or not row["avatar_file"]:
+                raise ChatError("Group image not found.", 404)
+            return send_file(root / "group-avatars" / row["avatar_file"], mimetype=row["avatar_mime"])
+
+    @bp.get("/rooms/<room_id>/members")
+    def group_members(room_id):
+        if room_id == PUBLIC:
+            raise ChatError("The public room has no member list.")
+        with database() as conn:
+            info = room_access(conn, room_id)
+            owner = conn.execute("SELECT owner_id FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
+            rows = conn.execute("""SELECT i.id,i.name,i.avatar_version,m.joined_at FROM room_members m
+                                   JOIN identities i ON i.id=m.identity_id WHERE m.room_id=? ORDER BY m.joined_at""",
+                                (room_id,)).fetchall()
+            return jsonify(members=[{"id": r["id"], "name": r["name"], "owner": r["id"] == owner,
+                "avatar": f"/api/chat/profiles/{r['id']}/avatar?v={r['avatar_version']}" if r["avatar_version"] else None}
+                for r in rows], owner=info["owner"])
 
     @bp.post("/rooms/<room_id>/leave")
     def leave_room(room_id):
@@ -484,8 +609,13 @@ def make_blueprint(data_dir=None):
             raise ChatError("The public room cannot be left.")
         with database() as conn:
             room_access(conn, room_id)
-            conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash=?",
-                         (room_id, _hash(request.headers.get("X-Chat-Token", ""))))
+            token_hash = _hash(request.headers.get("X-Chat-Token", ""))
+            row = conn.execute("SELECT identity_id FROM sessions WHERE token_hash=?", (token_hash,)).fetchone()
+            conn.execute("DELETE FROM sessions WHERE room_id=? AND token_hash=?", (room_id, token_hash))
+            if row and row["identity_id"] and not conn.execute(
+                    "SELECT 1 FROM sessions WHERE room_id=? AND identity_id=? AND expires>? LIMIT 1",
+                    (room_id, row["identity_id"], time.time())).fetchone():
+                conn.execute("DELETE FROM room_members WHERE room_id=? AND identity_id=?", (room_id, row["identity_id"]))
         return jsonify(ok=True)
 
     @bp.get("/rooms/<room_id>/messages")
