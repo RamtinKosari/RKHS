@@ -20,6 +20,7 @@ streaming, and a Netflix-style personal cinema.
 - **Chat** — public messaging, private groups and file sharing (see [Chat](CHAT.md))
 - **Planner** — calendars, tasks, study schedules and time tracking (see [Planner & Calendar](PLANNER.md))
 - **Finance** — local ledger, budgets and recurring payments (see [Personal Finance](FINANCE.md))
+- **Creative** — local drawing, moodboard and storyboard tools, with optional self-hosted draw.io (see [Creative Studio](CREATIVE_STUDIO.md))
 
 ## Quick Start
 

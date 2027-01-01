@@ -15,7 +15,7 @@ class CreativeTests(unittest.TestCase):
             client = app.test_client()
             imported = client.get("/api/creative/diagram-file?path=map.drawio")
             self.assertEqual(imported.status_code, 200)
-            response = client.post("/api/creative/documents", json=dict(title="Map", kind="diagram", content=imported.json["content"]))
+            response = client.post("/api/creative/documents", json=dict(title="Map", kind="diagram", content={"xml": imported.json["xml"]}))
             self.assertEqual(response.status_code, 201)
             self.assertEqual(len(client.get("/api/creative/documents").json["documents"]), 1)
             self.assertEqual(client.get("/api/creative/diagram-file?path=../map.drawio").status_code, 400)
