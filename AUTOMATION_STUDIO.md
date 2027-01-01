@@ -46,3 +46,7 @@ python3 -m unittest Backend.tests.test_studios -v
 In News → Topics, enable inbox notifications and select a sound for each topic. Automation’s News matches a topic trigger can select an existing topic. The inbox also filters by topic. News notification actions append a short excerpt from the feed summary and link to the source. Templates support {title}, {category}, {kind}, {summary}, {source} and {url}.
 
 Use Automation → Inbox to test or mute sounds in the current browser. Audio requires an open RKHS page and may require a browser interaction first. Existing notifications do not replay when the page opens.
+
+Workflow inbox actions have their own **Notification sound** selector. Choose **Use topic sound** to inherit the matched News topic’s sound, or select a sound for this action. **Preview sound** plays the selection in the browser.
+
+Edit the **Message template** to use {title}, {summary}, {category}, {kind}, {source} and {url}. **Use news template** inserts the RKHS Checkout format. The preview uses example values. Existing news templates without {summary} still receive an automatic excerpt and source.
