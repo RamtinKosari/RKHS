@@ -17,6 +17,7 @@ streaming, and a Netflix-style personal cinema.
   (see [Personal Cinema](#personal-cinema))
 - **Bookshelf** — your books & PDFs with nested shelves, an in-browser PDF
   reader, and reading metadata (see [Personal Bookshelf](#personal-bookshelf))
+- **Chat** — public messaging, private groups and file sharing (see [Chat](CHAT.md))
 
 ## Quick Start
 

@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import dynamic from "next/dynamic"
 import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
@@ -9,9 +10,13 @@ import { ErrorBoundary } from "@/components/ErrorBoundary"
 import FileManagerContent from "./FileManagerContent"
 import MusicPlayerContent from "./MusicPlayerContent"
 import CinemaContent from "./CinemaContent"
-import BookshelfContent from "./BookshelfContent"
 import UtilitiesContent from "./UtilitiesContent"
 import ChatContent from "./ChatContent"
+
+const BookshelfContent = dynamic(() => import("./BookshelfContent"), {
+  ssr: false,
+  loading: () => <p className="text-sm text-muted-foreground">Loading Bookshelf…</p>,
+})
 
 type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "dashboard"
 
