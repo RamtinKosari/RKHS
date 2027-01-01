@@ -19,8 +19,10 @@ from flask import Blueprint, jsonify, request
 
 if __package__:
     from .studio_store import StudioStore
+    from .planner import reminder_history
 else:
     from studio_store import StudioStore
+    from planner import reminder_history
 
 SCHEDULES = ("schedule.daily", "schedule.weekly", "schedule.monthly")
 TRIGGERS = ("storage.file.uploaded", "planner.session.stopped", "planner.item.completed",
@@ -71,6 +73,8 @@ class Automation:
         self.lock = threading.Lock()
         self.start_lock = threading.Lock()
         self.worker = None
+        self.reminder_lock = threading.Lock()
+        self.last_reminder_scan = 0
 
     def resolve(self, relative):
         relative = safe_relative(relative)
@@ -133,11 +137,34 @@ class Automation:
                     db.put("events", key, dict(trigger=w["trigger"], payload={}, target=w["id"],
                                                state="pending", created=time.time()))
 
+    def collect_planner_reminders(self):
+        now = time.time()
+        if now - self.last_reminder_scan < 30 or not self.reminder_lock.acquire(blocking=False):
+            return
+        try:
+            if now - self.last_reminder_scan < 30:
+                return
+            reminders = reminder_history()
+            with self.store.transaction() as db:
+                for r in reminders:
+                    identity = f"{r['id']}:{r['key']}:{r['at']}"
+                    key = "planner-" + hashlib.sha256(identity.encode()).hexdigest()[:32]
+                    if not db.get("notifications", key):
+                        db.put("notifications", key, dict(message="[RKHS] Planner · " + r["title"],
+                            created=r["at"], read=False, sound="chime", source="Planner", target="planner"))
+            self.last_reminder_scan = now
+        except Exception:
+            self.last_reminder_scan = now
+            log.exception("Could not collect planner reminders")
+        finally:
+            self.reminder_lock.release()
+
     def tick(self):
         if not self.lock.acquire(blocking=False):
             return
         try:
             self.schedule()
+            self.collect_planner_reminders()
             with self.store.transaction() as db:
                 events = db.all("events")
                 pending = sorted((e for e in events if e["state"] == "pending" or
@@ -202,7 +229,8 @@ class Automation:
         with self.store.transaction() as db:
             if not db.get("notifications", key):
                 db.put("notifications", key, dict(message=message, created=time.time(), read=False,
-                                                   sound=sound, topic=topic, url=public_notice_url(url)))
+                                                   sound=sound, topic=topic, url=public_notice_url(url),
+                                                   source="News" if topic else "Automation", target="automation"))
 
     def notify_news(self, key, payload, heading=None, includes_excerpt=False, sound=None):
         title = str(payload.get("title") or "News update")
@@ -435,8 +463,39 @@ def make_blueprint(service):
 
     @bp.get("/notifications")
     def list_notifications():
+        service.collect_planner_reminders()
+        view = request.args.get("view", "all")
+        try:
+            limit = max(1, min(100, int(request.args.get("limit", 100))))
+            offset = max(0, int(request.args.get("offset", 0)))
+        except ValueError:
+            return jsonify(error="Invalid notification page"), 400
+        if view not in ("all", "unread"):
+            return jsonify(error="Invalid notification view"), 400
         with service.store.transaction() as db:
-            return jsonify(notifications=sorted(db.all("notifications"), key=lambda n: n["created"], reverse=True)[:100])
+            notes = sorted(db.all("notifications"), key=lambda n: (n["created"], n["id"]), reverse=True)
+            unread = sum(not n.get("read", False) for n in notes)
+            selected = [n for n in notes if not n.get("read", False)] if view == "unread" else notes
+            return jsonify(notifications=selected[offset:offset + limit], total=len(selected), unread=unread)
+
+    @bp.post("/notifications/read-all")
+    def read_all_notifications():
+        with service.store.transaction() as db:
+            for note in db.all("notifications"):
+                if not note.get("read", False):
+                    note["read"] = True
+                    db.put("notifications", note["id"], note)
+        return jsonify(ok=True)
+
+    @bp.post("/notifications/<key>/unread")
+    def unread_notification(key):
+        with service.store.transaction() as db:
+            note = db.get("notifications", key)
+            if not note:
+                return jsonify(error="Notification not found"), 404
+            note["read"] = False
+            db.put("notifications", key, note)
+        return jsonify(ok=True)
 
     @bp.post("/notifications/<key>/read")
     def read_notification(key):

@@ -195,6 +195,28 @@ class PlannerStore:
             db.close()
 
 
+def reminder_history(now=None, days=7, path=None):
+    """Return due reminders in a bounded window for the shared notification inbox."""
+    now = now or datetime.now(timezone.utc)
+    store = PlannerStore(path or os.environ.get("RKHS_PLANNER_DB") or
+                         Path(__file__).resolve().parents[1] / ".local/planner/planner.sqlite3")
+    with store.connect() as db:
+        items = [dict(json.loads(r["data"]), id=r["id"]) for r in db.execute("SELECT * FROM items")]
+        statuses = {(r["item_id"], r["occurrence"]): r["status"] for r in db.execute("SELECT * FROM statuses")}
+    lower = now - timedelta(days=days)
+    result = []
+    for item in items:
+        if item.get("reminder") is None:
+            continue
+        lead = timedelta(minutes=item["reminder"])
+        for occurrence in occurrences(item, lower + lead, now + lead + timedelta(seconds=1)):
+            when = datetime.fromisoformat(occurrence["due"] or occurrence["start"]) - lead
+            status = statuses.get((item["id"], occurrence["key"]), item["status"])
+            if lower <= when <= now and status != "done":
+                result.append(dict(id=item["id"], key=occurrence["key"], title=item["title"], at=when.timestamp()))
+    return result
+
+
 def make_blueprint(path=None, on_session_stopped=None, on_item_completed=None):
     bp = Blueprint("planner", __name__, url_prefix="/api/planner")
     store = PlannerStore(path or os.environ.get("RKHS_PLANNER_DB") or
