@@ -10,7 +10,11 @@ The included paper subscriptions are Hugging Face Daily Papers and arXiv computa
 
 The expanded technology sources are added once to existing libraries on backend startup or the next database connection. You can pause, edit or remove any source afterward. Feeds shows the number of stored articles and those published in the last seven days, along with errors and the last successful refresh. Publishers control how many recent posts their feeds return. A feed may have no posts within the selected date range even after a successful refresh.
 
-You can add RSS or Atom URLs and import or export RSS subscriptions as OPML. The Hugging Face API subscription is configured separately and is excluded from OPML.
+Additional technology feeds cover TestingCatalog, Durov’s Code, MarkTechPost, NVIDIA, AMD ROCm and Qwen. Hugging Face model feeds track public, ungated model cards from Qwen, NVIDIA, AMD, Hugging Face and Telegram. They show up to 30 newly created models per author per refresh, with task and license when supplied. These are model listings and are not quality recommendations. RKHS does not download model weights. Public availability does not guarantee unrestricted use. Check each model's license.
+
+Search matches literal text in titles, summaries and source names within the selected filters. Searches of at least three characters use a local SQLite trigram index when supported. The first run builds the index from the existing library. Shorter searches and older SQLite builds use substring matching. The browser cancels obsolete requests as you type.
+
+You can add RSS or Atom URLs and import or export RSS subscriptions as OPML. Hugging Face API subscriptions are configured separately and are excluded from OPML. Model feeds use the public Hugging Face API. Network restrictions that resolve its host to a private address will block requests under the public-address guard.
 
 The dashboard shows unread counts, followed topics, recent articles and top community papers. The top-vote view uses the votes reported by Hugging Face for papers already indexed locally during the last 30 days. It does not rank every arXiv paper or establish peer review. Hugging Face Daily Papers supplies the current daily list, so the local ranking grows over time.
 
