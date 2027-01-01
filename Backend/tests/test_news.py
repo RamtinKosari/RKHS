@@ -1,3 +1,4 @@
+import gzip
 import json
 import socket
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
-from Backend.news import News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
+from Backend.news import MAX_RESPONSE, TECH_FEEDS, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
 from Backend.automation import Automation, make_blueprint as automation_blueprint
 
 
@@ -66,6 +67,37 @@ class NewsTests(unittest.TestCase):
         self.assertTrue(matches("TinyASR speech recognition", ["ASR", "TinyASR"], []))
         self.assertFalse(matches("TinyASR speech recognition", ["ASR"], []))
         self.assertFalse(matches("SpaceX launch", ["SpaceX"], ["launch"]))
+
+    def test_technology_sources_migrate_once_and_show_counts(self):
+        with self.news.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS))
+            db.execute("DELETE FROM feeds WHERE url=?", (TECH_FEEDS[0][1],))
+            db.execute("DELETE FROM meta WHERE key='technology_sources_v1'")
+        with self.news.connect() as db:
+            row = db.execute("SELECT id FROM feeds WHERE url=?", (TECH_FEEDS[0][1],)).fetchone()
+            self.assertIsNotNone(row)
+            db.execute("DELETE FROM feeds WHERE id=?", (row[0],))
+        with self.news.connect() as db:
+            self.assertIsNone(db.execute("SELECT id FROM feeds WHERE url=?", (TECH_FEEDS[0][1],)).fetchone())
+        fid, _ = self.ingest()
+        feed = next(f for f in self.client.get(self.base).json["feeds"] if f["id"] == fid)
+        self.assertEqual(feed["total_count"], 1)
+        self.assertEqual(feed["recent_count"], 1)
+
+    def test_bounded_compressed_responses(self):
+        address = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+        with patch("Backend.news.socket.getaddrinfo", return_value=address), patch("Backend.news.NewsConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = lambda name, default=None: "gzip" if name == "Content-Encoding" else default
+            response.read.return_value = gzip.compress(b"feed content")
+            self.assertEqual(public_fetch("https://example.org/feed")[0], b"feed content")
+            response.read.return_value = gzip.compress(b"x" * (MAX_RESPONSE + 1))
+            with self.assertRaisesRegex(ValueError, "limit"):
+                public_fetch("https://example.org/feed")
+            response.read.return_value = b"invalid gzip"
+            with self.assertRaisesRegex(ValueError, "Invalid compressed"):
+                public_fetch("https://example.org/feed")
 
     def test_ingestion_search_events_and_errors(self):
         fid, article = self.ingest()

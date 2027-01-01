@@ -1,6 +1,8 @@
 """Local news subscriptions, reading library and topic matching."""
 import contextlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import zlib
 import http.client
 import ssl
 import ipaddress
@@ -39,6 +41,31 @@ FEEDS = [
     ("NASA", "https://www.nasa.gov/feed/", "rss"),
     ("Spaceflight Now", "https://spaceflightnow.com/feed/", "rss"),
     ("Minecraft", "https://www.minecraft.net/en-us/feeds/community-content/rss", "rss"),
+]
+# Added once to existing libraries as well as to new installations.
+TECH_FEEDS = [
+    ("Hugging Face Blog", "https://huggingface.co/blog/feed.xml", "rss"),
+    ("OpenAI News", "https://openai.com/news/rss.xml", "rss"),
+    ("Google DeepMind", "https://deepmind.google/blog/rss.xml", "rss"),
+    ("Google AI", "https://blog.google/innovation-and-ai/technology/ai/rss/", "rss"),
+    ("Google Research", "https://research.google/blog/rss/", "rss"),
+    ("Microsoft Research", "https://www.microsoft.com/en-us/research/blog/feed/", "rss"),
+    ("ElevenLabs", "https://elevenlabs.io/blog/rss.xml", "rss"),
+    ("MIT AI", "https://news.mit.edu/topic/mitartificial-intelligence2-rss.xml", "rss"),
+    ("The Verge · AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", "rss"),
+    ("The Verge", "https://www.theverge.com/rss/index.xml", "rss"),
+    ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index", "rss"),
+    ("TechCrunch", "https://techcrunch.com/feed/", "rss"),
+    ("Tom's Hardware", "https://www.tomshardware.com/feeds/all", "rss"),
+    ("Engadget", "https://www.engadget.com/rss.xml", "rss"),
+    ("Phoronix", "https://www.phoronix.com/rss.php", "rss"),
+    ("InfoQ", "https://www.infoq.com/feed/", "rss"),
+    ("Ars Technica · Technology Lab", "https://feeds.arstechnica.com/arstechnica/technology-lab", "rss"),
+    ("NASA Spaceflight", "https://www.nasaspaceflight.com/feed/", "rss"),
+    ("ESA Space Science", "https://www.esa.int/rss/science.rss", "rss"),
+    ("Universe Today", "https://www.universetoday.com/rss.xml", "rss"),
+    ("Phys.org · Space", "https://phys.org/rss-feed/space-news/", "rss"),
+    ("Modrinth News", "https://modrinth.com/news/feed/rss.xml", "rss"),
 ]
 TOPICS = [
     ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
@@ -126,11 +153,20 @@ def public_fetch(url):
                 continue
             if not 200 <= res.status < 300:
                 raise ValueError(f"Source returned HTTP {res.status}.")
-            if res.getheader("Content-Encoding", "identity").lower() != "identity":
-                raise ValueError("Compressed responses are not supported.")
+            encoding = res.getheader("Content-Encoding", "identity").lower().strip()
             data = res.read(MAX_RESPONSE + 1)
             if len(data) > MAX_RESPONSE:
                 raise ValueError("Source exceeds the 4 MB limit.")
+            if encoding in ("gzip", "deflate"):
+                try:
+                    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+                    data = decoder.decompress(data, MAX_RESPONSE + 1)
+                    if len(data) > MAX_RESPONSE or not decoder.eof or decoder.unused_data:
+                        raise ValueError("Compressed response exceeds the limit or is incomplete.")
+                except zlib.error as exc:
+                    raise ValueError("Invalid compressed response.") from exc
+            elif encoding != "identity":
+                raise ValueError("Unsupported response encoding.")
             return data, res.getheader("Content-Type", ""), res.getheader("Cache-Control", ""), url
         finally:
             conn.close()
@@ -371,6 +407,7 @@ class News:
                 saved INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, is_read INTEGER NOT NULL DEFAULT 0,
                 note TEXT NOT NULL DEFAULT '', highlights TEXT NOT NULL DEFAULT '[]');
             CREATE INDEX IF NOT EXISTS news_published ON articles(published DESC);
+            CREATE INDEX IF NOT EXISTS news_feed_published ON articles(feed_id,published DESC);
             CREATE TABLE IF NOT EXISTS article_topics(article_id TEXT REFERENCES articles(id) ON DELETE CASCADE,
                 topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE, PRIMARY KEY(article_id, topic_id));
             CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
@@ -413,6 +450,11 @@ class News:
                 for name, color, keywords in TOPICS:
                     db.execute("INSERT INTO topics(name,color,keywords,exclude,enabled,alert) VALUES (?,?,?,?,1,0)",
                                (name, color, json.dumps(keywords), "[]"))
+            if not db.execute("SELECT 1 FROM meta WHERE key='technology_sources_v1'").fetchone():
+                if db.execute("INSERT OR IGNORE INTO meta VALUES ('technology_sources_v1','1')").rowcount:
+                    for name, url, kind in TECH_FEEDS:
+                        db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
+                                   (name, url, kind))
             yield db
             db.commit()
         except Exception:
@@ -445,56 +487,60 @@ class News:
             with self.connect() as db:
                 feeds = list(db.execute("SELECT * FROM feeds" + (" WHERE id=?" if feed_id else ""),
                                         (feed_id,) if feed_id else ()))
-            for feed in feeds:
-                now = time.time()
-                if due_only and (not feed["enabled"] or (feed["last_fetch"] and now - feed["last_fetch"] < feed["interval"] * 60)):
-                    continue
-                try:
-                    data, _, _, final = public_fetch(feed["url"])
-                    items = parse_feed(data, feed["kind"], final)
-                    notifications = []
-                    with self.connect() as db:
-                        topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
-                        for item in items:
-                            ident = hashlib.sha256(item["url"].encode()).hexdigest()[:32]
-                            exists = db.execute("SELECT venue FROM articles WHERE id=?", (ident,)).fetchone()
-                            if exists:
-                                db.execute("""UPDATE articles SET score=coalesce(?,score),
-                                    image_url=CASE WHEN image_url='' THEN ? ELSE image_url END,
-                                    venue=CASE WHEN venue='' AND venue_edited=0 THEN ? ELSE venue END,
-                                    authors=CASE WHEN authors='' THEN ? ELSE authors END,
-                                    date_inferred=?
-                                    WHERE id=?""", (item["score"], item["image_url"], item["venue"] or feed["default_venue"],
-                                                      item["authors"], int(item["date_inferred"]), ident))
-                                if not exists["venue"]:
-                                    updated = db.execute("SELECT title,summary,category,venue FROM articles WHERE id=?", (ident,)).fetchone()
-                                    db.execute("DELETE FROM article_topics WHERE article_id=?", (ident,))
-                                    self.match_article(db, ident, updated["title"] + " " + updated["summary"], topics,
-                                                       updated["category"], updated["venue"])
-                                continue
-                            db.execute("""INSERT OR IGNORE INTO articles(id,feed_id,source,title,url,summary,published,score,added,
-                                          category,image_url,venue,authors,date_inferred)
-                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                                       (ident, feed["id"], feed["name"], item["title"][:500], item["url"],
-                                        item["summary"][:30000], item["published"], item["score"], now, feed["category"],
-                                        item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"])))
-                            matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics, feed["category"], item["venue"] or feed["default_venue"])
-                            if feed["last_success"]:
-                                for topic in matched:
-                                    notifications.append(dict(id=ident, title=item["title"], source=feed["name"],
-                                                              url=item["url"], category=topic["name"], kind=topic["name"],
-                                                              alert=bool(topic["alert"])))
-                        db.execute("UPDATE feeds SET last_fetch=?,last_success=?,error=NULL WHERE id=?", (now, now, feed["id"]))
-                    if self.on_match:
-                        for event in notifications:
-                            try:
-                                self.on_match(event)
-                            except Exception:
-                                log.exception("Could not deliver news match")
-                except Exception as exc:
-                    log.warning("News feed %s failed: %s", feed["name"], exc)
-                    with self.connect() as db:
-                        db.execute("UPDATE feeds SET last_fetch=?,error=? WHERE id=?", (now, str(exc)[:300], feed["id"]))
+            now = time.time()
+            due = [f for f in feeds if not due_only or (f["enabled"] and
+                   (not f["last_fetch"] or now - f["last_fetch"] >= f["interval"] * 60))]
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rkhs-feed") as pool:
+                pending = {pool.submit(public_fetch, feed["url"]): feed for feed in due}
+                for future in as_completed(pending):
+                    feed = pending[future]
+                    now = time.time()
+                    try:
+                        data, _, _, final = future.result()
+                        items = parse_feed(data, feed["kind"], final)
+                        notifications = []
+                        with self.connect() as db:
+                            topics = list(db.execute("SELECT * FROM topics WHERE enabled=1"))
+                            for item in items:
+                                ident = hashlib.sha256(item["url"].encode()).hexdigest()[:32]
+                                exists = db.execute("SELECT venue FROM articles WHERE id=?", (ident,)).fetchone()
+                                if exists:
+                                    db.execute("""UPDATE articles SET score=coalesce(?,score),
+                                        image_url=CASE WHEN image_url='' THEN ? ELSE image_url END,
+                                        venue=CASE WHEN venue='' AND venue_edited=0 THEN ? ELSE venue END,
+                                        authors=CASE WHEN authors='' THEN ? ELSE authors END,
+                                        date_inferred=?
+                                        WHERE id=?""", (item["score"], item["image_url"], item["venue"] or feed["default_venue"],
+                                                          item["authors"], int(item["date_inferred"]), ident))
+                                    if not exists["venue"]:
+                                        updated = db.execute("SELECT title,summary,category,venue FROM articles WHERE id=?", (ident,)).fetchone()
+                                        db.execute("DELETE FROM article_topics WHERE article_id=?", (ident,))
+                                        self.match_article(db, ident, updated["title"] + " " + updated["summary"], topics,
+                                                           updated["category"], updated["venue"])
+                                    continue
+                                db.execute("""INSERT OR IGNORE INTO articles(id,feed_id,source,title,url,summary,published,score,added,
+                                              category,image_url,venue,authors,date_inferred)
+                                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                           (ident, feed["id"], feed["name"], item["title"][:500], item["url"],
+                                            item["summary"][:30000], item["published"], item["score"], now, feed["category"],
+                                            item["image_url"], item["venue"] or feed["default_venue"], item["authors"], int(item["date_inferred"])))
+                                matched = self.match_article(db, ident, item["title"] + " " + item["summary"], topics, feed["category"], item["venue"] or feed["default_venue"])
+                                if feed["last_success"]:
+                                    for topic in matched:
+                                        notifications.append(dict(id=ident, title=item["title"], source=feed["name"],
+                                                                  url=item["url"], category=topic["name"], kind=topic["name"],
+                                                                  alert=bool(topic["alert"])))
+                            db.execute("UPDATE feeds SET last_fetch=?,last_success=?,error=NULL WHERE id=?", (now, now, feed["id"]))
+                        if self.on_match:
+                            for event in notifications:
+                                try:
+                                    self.on_match(event)
+                                except Exception:
+                                    log.exception("Could not deliver news match")
+                    except Exception as exc:
+                        log.warning("News feed %s failed: %s", feed["name"], exc)
+                        with self.connect() as db:
+                            db.execute("UPDATE feeds SET last_fetch=?,error=? WHERE id=?", (now, str(exc)[:300], feed["id"]))
             self.prune()
             return True
         finally:
@@ -635,7 +681,11 @@ def make_blueprint(news):
     @bp.get("")
     def overview():
         with news.connect() as db:
-            feeds = [dict(r, enabled=bool(r["enabled"])) for r in db.execute("SELECT * FROM feeds ORDER BY name")]
+            recent = {r["feed_id"]: (r["total"], r["recent"]) for r in db.execute(
+                "SELECT feed_id,count(*) AS total,sum(published>=?) AS recent FROM articles GROUP BY feed_id",
+                (time.time() - 7 * 86400,))}
+            feeds = [dict(r, enabled=bool(r["enabled"]), total_count=recent.get(r["id"], (0, 0))[0],
+                          recent_count=recent.get(r["id"], (0, 0))[1]) for r in db.execute("SELECT * FROM feeds ORDER BY name")]
             topics = [topic_json(r) for r in db.execute("SELECT * FROM topics ORDER BY id")]
             collections = [dict(r) for r in db.execute("""SELECT c.*, count(i.article_id) AS count FROM collections c
                 LEFT JOIN collection_items i ON i.collection_id=c.id GROUP BY c.id ORDER BY c.name""")]
