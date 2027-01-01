@@ -131,3 +131,7 @@ In Paper Network, search the indexed paper library by title or source. Selecting
 ## Timestamps
 
 News displays publication and activity timestamps with the date, time including seconds, and the browser’s local time zone. Article cards, the dashboard, reader, trend details, feed refresh status and Radar checks use this format. When a newly indexed feed provides only an ISO calendar date, News shows that date and labels the time unavailable. Older records retain their stored timestamp until the feed supplies matching precision information. First-seen times are labeled as such.
+
+## Source Health
+
+Open **Source Health** to inspect paused, unverified, healthy, stale and failing feeds. The view shows last success, seven-day check and failure counts, mean request time and recent article counts. Refresh a source from its card. Check history starts with this release and is retained for 30 days. A feed is stale after three refresh intervals, with a minimum of one hour.

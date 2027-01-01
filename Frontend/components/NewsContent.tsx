@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { studioApi } from "@/lib/studio-api"
 import { cn } from "@/lib/utils"
 import { type Article, type ArticlePage, type NewsOverview, type NewsRange, newsDate, rangeStart } from "@/lib/news"
+import SourceHealth from "./news/SourceHealth"
 import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
 import NewsStats from "./news/NewsStats"
@@ -20,12 +21,13 @@ import ModelExplorer from "./news/ModelExplorer"
 import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network" | "trends" | "experiments" | "researchCollections" | "health"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
   { id: "unread", label: "Unread", icon: CircleDot }, { id: "saved", label: "Saved", icon: Bookmark }, { id: "favorites", label: "Favorites", icon: Star },
   { id: "offline", label: "Offline", icon: Archive }, { id: "collections", label: "Collections", icon: FolderOpen },
+  { id: "health", label: "Source Health", icon: Activity },
   { id: "topics", label: "Topics", icon: Tags }, { id: "feeds", label: "Feeds", icon: Rss },
   { id: "researchCollections", label: "Research Collections", icon: FolderHeart },
   { id: "experiments", label: "Experiment Queue", icon: FlaskConical },
@@ -156,6 +158,7 @@ export default function NewsContent() {
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
+        {section === "health" && <SourceHealth />}
         {section === "researchCollections" && <ResearchCollections onOpen={setArticle} />}
         {section === "experiments" && <ExperimentQueue />}
         {section === "trends" && <NewsTrends onTopic={selectTopic} onOpen={setArticle} />}

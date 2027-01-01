@@ -31,6 +31,7 @@ if __package__:
     from .news_models import register_models
     from .news_network import register_network
     from .news_trends import register_trends
+    from .news_health import timed_fetch, record_health, register_health
     from .news_experiments import register_experiments
     from .news_collections import register_collections
 else:
@@ -39,6 +40,7 @@ else:
     from news_models import register_models
     from news_network import register_network
     from news_trends import register_trends
+    from news_health import timed_fetch, record_health, register_health
     from news_experiments import register_experiments
     from news_collections import register_collections
 
@@ -708,12 +710,15 @@ class News:
             due = [f for f in feeds if not due_only or (f["enabled"] and
                    (not f["last_fetch"] or now - f["last_fetch"] >= f["interval"] * 60))]
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rkhs-feed") as pool:
-                pending = {pool.submit(public_fetch, feed["url"]): feed for feed in due}
+                pending = {pool.submit(timed_fetch, public_fetch, feed["url"]): feed for feed in due}
                 for future in as_completed(pending):
                     feed = pending[future]
                     now = time.time()
+                    elapsed, response, fetch_error = future.result()
                     try:
-                        data, _, _, final = future.result()
+                        if fetch_error:
+                            raise fetch_error
+                        data, _, _, final = response
                         items = parse_feed(data, feed["kind"], final)
                         notifications = []
                         with self.connect() as db:
@@ -752,6 +757,7 @@ class News:
                                                                   url=item["url"], summary=item["summary"][:3000], category=topic["name"], kind=topic["name"],
                                                                   sound=topic["sound"], alert=bool(topic["alert"])))
                             db.execute("UPDATE feeds SET last_fetch=?,last_success=?,error=NULL WHERE id=?", (now, now, feed["id"]))
+                            record_health(db, feed["id"], elapsed)
                         if self.on_match:
                             for event in notifications:
                                 try:
@@ -762,6 +768,7 @@ class News:
                         log.warning("News feed %s failed: %s", feed["name"], exc)
                         with self.connect() as db:
                             db.execute("UPDATE feeds SET last_fetch=?,error=? WHERE id=?", (now, str(exc)[:300], feed["id"]))
+                            record_health(db, feed["id"], elapsed, exc)
             self.prune()
             return True
         finally:
@@ -1374,6 +1381,7 @@ def make_blueprint(news):
 
     register_collections(bp, news, canonical_url, text_field)
     register_experiments(bp, news, canonical_url, text_field)
+    register_health(bp, news)
     register_trends(bp, news)
     register_network(bp, news, public_fetch)
     register_models(bp, news, public_fetch)
