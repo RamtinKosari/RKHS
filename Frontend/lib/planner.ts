@@ -1,0 +1,51 @@
+export type PlannerKind = "task" | "event" | "study"
+export type PlannerStatus = "todo" | "doing" | "done"
+export type PlannerLink = { type: "book" | "note"; id: string; label: string }
+export type PlannerItem = {
+  id: string
+  title: string
+  kind: PlannerKind
+  start: string
+  end: string | null
+  due: string | null
+  timezone: string
+  recurrence: "none" | "daily" | "weekly" | "monthly" | "yearly"
+  until: string | null
+  reminder: number | null
+  status: PlannerStatus
+  description: string
+  links: PlannerLink[]
+}
+export type Entry = { key: string; start: string; end: string | null; due: string | null; item: PlannerItem; status: PlannerStatus }
+export type Session = { id: string; item_id: string | null; label: string; kind: "task" | "study" | "other"; started: number; stopped: number | null }
+
+export function dayKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+}
+export function localStamp(date: Date) {
+  return `${dayKey(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
+}
+export function addDays(date: Date, count: number) {
+  const d = new Date(date)
+  d.setDate(d.getDate() + count)
+  return d
+}
+export function midnight(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate())
+}
+export function weekStart(date: Date) {
+  return addDays(midnight(date), -((date.getDay() + 6) % 7))
+}
+export function duration(seconds: number) {
+  const minutes = Math.floor(Math.max(0, seconds) / 60)
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`
+}
+export async function plannerApi<T>(path: string, method = "GET", data?: unknown): Promise<T> {
+  const response = await fetch(`/api/planner${path}`, {
+    method, cache: "no-store",
+    ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+  })
+  const body = await response.json()
+  if (!response.ok) throw new Error(body.error || `Planner request failed (${response.status})`)
+  return body as T
+}

@@ -104,7 +104,7 @@ const FORMAT_FILTERS: { value: BookFormat | "all"; label: string; icon: React.Co
   { value: "epub", label: "EPUB", icon: BookMarked },
 ]
 
-export default function BookshelfContent() {
+export default function BookshelfContent({ initialOpenBook = null }: { initialOpenBook?: string | null }) {
   const cached = useMemo(() => loadCachedLibrary(), [])
   const [books, setBooks] = useState<BookItem[]>(() => cached?.items ?? [])
   const [categories, setCategories] = useState<string[]>(() => cached?.categories ?? [])
@@ -121,7 +121,7 @@ export default function BookshelfContent() {
   const [search, setSearch] = useState("")
   const [sort, setSort] = useState<SortKey>("recent")
   const [viewMode, setViewMode] = useState<BookViewMode>(() => loadViewMode())
-  const [openBookId, setOpenBookId] = useState<string | null>(null)
+  const [openBookId, setOpenBookId] = useState<string | null>(initialOpenBook)
 
   // Folder browsing (nested shelves). [] == root of Documents/Bookshelf.
   const [browsePath, setBrowsePath] = useState<string[]>([])

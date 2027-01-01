@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import dynamic from "next/dynamic"
-import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle } from "lucide-react"
+import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle, CalendarDays } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
@@ -12,16 +12,27 @@ import MusicPlayerContent from "./MusicPlayerContent"
 import CinemaContent from "./CinemaContent"
 import UtilitiesContent from "./UtilitiesContent"
 import ChatContent from "./ChatContent"
+import PlannerContent from "./PlannerContent"
+import PlannerReminders from "./PlannerReminders"
 
 const BookshelfContent = dynamic(() => import("./BookshelfContent"), {
   ssr: false,
   loading: () => <p className="text-sm text-muted-foreground">Loading Bookshelf…</p>,
 })
 
-type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "dashboard"
+type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "planner" | "dashboard"
 
 export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
+  const [linkedBook, setLinkedBook] = useState<string | null>(null)
+  function changeTab(tab: AppTab) {
+    setLinkedBook(null)
+    setActiveTab(tab)
+  }
+  function openBook(id: string) {
+    setLinkedBook(id)
+    setActiveTab("bookshelf")
+  }
 
   return (
     <div className={`${activeTab === "chat" ? "flex h-dvh flex-col overflow-hidden" : "min-h-screen"} bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50`}>
@@ -38,7 +49,7 @@ export default function AppShell() {
             </div>
           </div>
 
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AppTab)} className="nav-tabs w-fit min-w-0 overflow-x-auto overflow-y-hidden">
+          <Tabs value={activeTab} onValueChange={(v) => changeTab(v as AppTab)} className="nav-tabs w-fit min-w-0 overflow-x-auto overflow-y-hidden">
             <TabsList variant="line" className="h-8 w-max bg-transparent">
               <TabsTrigger value="storage" className="gap-2 px-3 text-xs">
                 <HardDrive className="w-4 h-4" />
@@ -64,6 +75,10 @@ export default function AppShell() {
                 <MessageCircle className="w-4 h-4" />
                 <span className="hidden sm:inline">Chat</span>
               </TabsTrigger>
+              <TabsTrigger value="planner" className="gap-2 px-3 text-xs" aria-label="Planner">
+                <CalendarDays className="w-4 h-4" />
+                <span className="hidden sm:inline">Planner</span>
+              </TabsTrigger>
               <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" aria-label="Dashboard, coming soon" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
@@ -76,6 +91,7 @@ export default function AppShell() {
             <TabsContent value="bookshelf" className="mt-0 hidden" />
             <TabsContent value="utilities" className="mt-0 hidden" />
             <TabsContent value="chat" className="mt-0 hidden" />
+            <TabsContent value="planner" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
         </div>
@@ -128,7 +144,7 @@ export default function AppShell() {
               </div>
             }
           >
-            <BookshelfContent />
+            <BookshelfContent initialOpenBook={linkedBook} />
           </ErrorBoundary>
         )}
         {activeTab === "utilities" && (
@@ -141,12 +157,18 @@ export default function AppShell() {
             <ChatContent />
           </ErrorBoundary>
         )}
+        {activeTab === "planner" && (
+          <ErrorBoundary fallback={<p className="text-sm text-zinc-500">Planner could not load. Please reload the page.</p>}>
+            <PlannerContent onOpenBook={openBook} />
+          </ErrorBoundary>
+        )}
         {activeTab === "dashboard" && (
           <div className="max-w-7xl mx-auto flex items-center justify-center h-[60vh] text-zinc-500 text-sm">
             Dashboard coming soon.
           </div>
         )}
       </main>
+      <PlannerReminders onOpen={() => changeTab("planner")} />
     </div>
   )
 }
