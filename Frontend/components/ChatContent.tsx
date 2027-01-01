@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Check, Copy, Download, File, Image as ImageIcon, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X } from "lucide-react"
+import { Check, Copy, Download, File, Image as ImageIcon, Maximize2, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -11,13 +11,13 @@ type Saved = { identity?: string; name?: string; rooms?: SavedRoom[] }
 type Dialog = "create" | "join" | "name" | "info" | "password" | "clear" | null
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`
 
-function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") close() }
     window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key)
   }, [close])
   return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}>
-    <section role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-md space-y-4 rounded-2xl border bg-background p-5 shadow-xl">
+    <section role="dialog" aria-modal="true" aria-label={title} className={cn("w-full space-y-4 rounded-2xl border bg-background p-5 shadow-xl", wide ? "max-w-5xl" : "max-w-md")}>
       <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">{title}</h2>
         <Button size="icon-sm" variant="ghost" aria-label="Close dialog" onClick={close}><X /></Button></div>
       {children}
@@ -31,6 +31,7 @@ function Attachment({ item, room, token }: { item: ChatAttachment; room: string;
   const [open, setOpen] = useState(false)
   const [error, setError] = useState("")
   const [downloading, setDownloading] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const image = item.mime.startsWith("image/")
   const media = image || item.mime.startsWith("video/") || item.mime.startsWith("audio/")
   useEffect(() => {
@@ -68,11 +69,42 @@ function Attachment({ item, room, token }: { item: ChatAttachment; room: string;
     {open && !url && !error && <p className="text-xs text-muted-foreground">Loading preview…</p>}
     {/* Authenticated media is loaded as a local blob after the user requests it. */}
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    {url && image && <><img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></>}
+    {url && image && <button type="button" onClick={() => setExpanded(true)} aria-label={`Expand ${item.name}`}>
+      <img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></button>}
     {url && item.mime.startsWith("video/") && <video src={url} controls className="max-h-80 max-w-full rounded-lg" />}
     {url && item.mime.startsWith("audio/") && <audio src={url} controls className="max-w-full" />}
+    {url && (image || item.mime.startsWith("video/")) && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}><Maximize2 /> Expand preview</Button>}
+    {expanded && url && <Modal title={item.name} close={() => setExpanded(false)} wide>
+      <div className="flex items-center justify-center">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {image ? <img src={url} alt={item.name} className="max-h-[70vh] max-w-full object-contain" /> :
+          <video src={url} controls autoPlay className="max-h-[70vh] max-w-full" />}
+      </div>
+    </Modal>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </div>
+}
+
+function MessageText({ text }: { text: string }) {
+  const [copied, setCopied] = useState<number | null>(null)
+  // Fenced blocks are rendered as text, so source code cannot execute as HTML.
+  const parts: { code: boolean; text: string; language?: string }[] = []
+  const fence = /```([^\n`]{0,40})\r?\n([\s\S]*?)```/g
+  let start = 0, match: RegExpExecArray | null
+  while ((match = fence.exec(text))) {
+    if (match.index > start) parts.push({ code: false, text: text.slice(start, match.index) })
+    parts.push({ code: true, language: match[1].trim(), text: match[2].replace(/\r?\n$/, "") })
+    start = fence.lastIndex
+  }
+  if (start < text.length) parts.push({ code: false, text: text.slice(start) })
+  return <div className="space-y-2">{parts.map((part, i) => part.code ?
+    <div key={i} className="overflow-hidden rounded-lg border bg-background">
+      <div className="flex items-center justify-between border-b px-3 py-1 text-xs text-muted-foreground">
+        <span>{part.language || "Code"}</span><button className="flex items-center gap-1" onClick={() => {
+          void navigator.clipboard?.writeText(part.text).then(() => setCopied(i)).catch(() => setCopied(null))
+        }}>{copied === i ? <Check className="size-3" /> : <Copy className="size-3" />} {copied === i ? "Copied" : "Copy"}</button>
+      </div><pre className="max-h-96 overflow-auto p-3 text-xs"><code>{part.text}</code></pre>
+    </div> : <p key={i} className="whitespace-pre-wrap break-words text-sm">{part.text}</p>)}</div>
 }
 
 function Avatar({ name, src }: { name: string; src?: string | null }) {
@@ -89,8 +121,8 @@ function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onRea
 }) {
   const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
   const date = new Date(m.createdAt)
-  return <article className={cn("group flex gap-3", m.mine && "flex-row-reverse")}>
-    <Avatar name={m.author} src={m.avatar} />
+  return <article className={cn("group flex gap-3 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none", m.mine && "flex-row-reverse")}>
+    <Avatar key={m.avatar || m.author} name={m.author} src={m.avatar} />
     <div className={cn("min-w-0 max-w-[85%] space-y-1", m.mine && "flex flex-col items-end")}>
       <div className="flex flex-wrap items-baseline gap-2 text-xs">
         <span className="font-semibold">{m.author}</span><time dateTime={m.createdAt} className="text-muted-foreground">{date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
@@ -100,7 +132,7 @@ function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onRea
         {m.reply && <div className="border-l-2 border-primary/50 pl-2 text-xs text-muted-foreground">
           <span className="font-medium">{m.reply.author}</span> · {m.reply.body || "Attachment"}</div>}
         {m.deleted ? <p className="text-sm">Message deleted</p> : <>
-          {m.body && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
+          {m.body && <MessageText text={m.body} />}
           {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} />)}
         </>}
       </div>
