@@ -263,3 +263,23 @@
 }
 .chat-markdown[dir="rtl"], .chat-transcript[dir="rtl"] { text-align: right; }
 .chat-code[dir="ltr"] { text-align: left; }
+
+/* Planner view transitions */
+@keyframes planner-skeleton-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+@keyframes planner-view-enter {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.planner-skeleton-bone {
+  background: linear-gradient(105deg, var(--muted) 30%, var(--border) 48%, var(--muted) 66%);
+  background-size: 250% 100%;
+  animation: planner-skeleton-shimmer 1.3s ease-in-out infinite;
+}
+.planner-skeleton-enter { animation: planner-view-enter 120ms ease-out both; }
+.planner-view-enter { animation: planner-view-enter 180ms ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .planner-skeleton-bone, .planner-skeleton-enter, .planner-view-enter { animation: none; }
+}

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Bell, BookOpen, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Columns3, FileText, GraduationCap, ListChecks, Play, Plus, Square, Timer, Trash2 } from "lucide-react"
@@ -13,6 +13,7 @@ import type { BookItem } from "@/lib/bookshelf-types"
 import { addDays, dayKey, duration, localStamp, midnight, plannerApi, weekStart, type Entry, type PlannerKind, type PlannerItem, type PlannerLink, type PlannerStatus, type Session } from "@/lib/planner"
 import PlannerEditor from "./planner/PlannerEditor"
 import PlannerStats from "./planner/PlannerStats"
+import PlannerSkeleton from "./planner/PlannerSkeleton"
 
 const subscribeToBrowser = () => () => {}
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
@@ -60,6 +61,26 @@ function titleFor(date: Date, view: View) {
 
 export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string) => void }) {
   const [view, setView] = useState<View>("week")
+  const [transitioning, setTransitioning] = useState(false)
+  const transitionTimer = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (transitionTimer.current !== null) window.clearTimeout(transitionTimer.current)
+  }, [])
+  function switchView(next: View) {
+    if (next === view) return
+    if (transitionTimer.current !== null) window.clearTimeout(transitionTimer.current)
+    setView(next)
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTransitioning(false)
+      transitionTimer.current = null
+      return
+    }
+    setTransitioning(true)
+    transitionTimer.current = window.setTimeout(() => {
+      setTransitioning(false)
+      transitionTimer.current = null
+    }, 240)
+  }
   const [date, setDate] = useState(() => new Date())
   const zone = useSyncExternalStore(subscribeToBrowser, browserZone, () => "UTC")
   const [items, setItems] = useState<PlannerItem[]>([])
@@ -94,8 +115,9 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
   }, [])
   const [first, last] = useMemo(() => rangeFor(date, view), [date, view])
   const firstKey = dayKey(first), lastKey = dayKey(last)
-  const requestKey = `${firstKey}:${lastKey}:${zone}:${revision}`
-  const loading = loadedKey !== requestKey
+  const rangeKey = `${firstKey}:${lastKey}:${zone}`
+  const requestKey = `${rangeKey}:${revision}`
+  const loading = !loadedKey.startsWith(`${rangeKey}:`)
   useEffect(() => {
     let alive = true
     const query = new URLSearchParams({ start: firstKey, end: lastKey, timezone: zone })
@@ -185,7 +207,7 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
       </div>
     </div>
     <div className="flex flex-wrap gap-1 rounded-xl border bg-muted/40 p-1">
-      {views.map(v => <Button key={v.id} variant={view === v.id ? "secondary" : "ghost"} onClick={() => setView(v.id)}><v.icon />{v.label}</Button>)}
+      {views.map(v => <Button key={v.id} variant={view === v.id ? "secondary" : "ghost"} aria-pressed={view === v.id} onClick={() => switchView(v.id)}><v.icon />{v.label}</Button>)}
     </div>
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
       <span>{error}</span><Button variant="outline" size="sm" onClick={refresh}>Retry</Button>
@@ -204,12 +226,12 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
         </div>
         <h3 className="text-lg font-semibold">{titleFor(date, view)}</h3>
       </div>}
-    {loading && <p className="text-xs text-muted-foreground">Loading planner…</p>}
+    {transitioning || loading ? <PlannerSkeleton view={view} /> : <div key={view} className="planner-view-enter space-y-5">
     {(view === "day" || view === "week") && <div className="overflow-x-auto rounded-xl border">
       <div className={cn("grid divide-x", view === "week" ? "min-w-[900px] grid-cols-7" : "grid-cols-1")}>
         {days.map(d => <div key={dayKey(d)} className="min-h-64">
           <div className={cn("flex items-center justify-between gap-1 border-b bg-muted/40 p-2", dayKey(d) === dayKey(new Date()) && "text-primary")}>
-            <button className="text-left text-sm font-medium" onClick={() => { setDate(d); setView("day") }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</button>
+            <button className="text-left text-sm font-medium" onClick={() => { setDate(d); switchView("day") }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</button>
             <Button variant="ghost" size="icon-sm" aria-label={`Add item on ${dayKey(d)}`} onClick={() => create(d)}><Plus /></Button>
           </div>
           <div className="space-y-2 p-2">{entries.filter(e => onDay(e, d)).map(e => card(e))}</div>
@@ -220,7 +242,7 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
       <div className="grid min-w-[700px] grid-cols-7">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => <div key={d} className="border-b bg-muted/40 p-2 text-center text-xs font-medium">{d}</div>)}
         {days.map(d => <div key={dayKey(d)} className={cn("min-h-28 space-y-1 border-r border-b p-1.5", d.getMonth() !== date.getMonth() && "bg-muted/30 text-muted-foreground")}>
-          <div className="flex items-center justify-between"><button className={cn("size-6 rounded-full text-xs", dayKey(d) === dayKey(new Date()) && "bg-primary text-primary-foreground")} onClick={() => { setDate(d); setView("day") }}>{d.getDate()}</button>
+          <div className="flex items-center justify-between"><button className={cn("size-6 rounded-full text-xs", dayKey(d) === dayKey(new Date()) && "bg-primary text-primary-foreground")} onClick={() => { setDate(d); switchView("day") }}>{d.getDate()}</button>
             <Button variant="ghost" size="icon-xs" aria-label={`Add item on ${dayKey(d)}`} onClick={() => create(d)}><Plus /></Button></div>
           {entries.filter(e => onDay(e, d)).map(e => card(e, true))}
         </div>)}
@@ -252,6 +274,7 @@ export default function PlannerContent({ onOpenBook }: { onOpenBook: (id: string
       </div>)}</div>
     </div>}
     {view === "stats" && <PlannerStats sessions={sessions} items={items} now={now} />}
+    </div>}
     {editor && <PlannerEditor key={editor.item?.id ?? dayKey(editor.day)} item={editor.item} day={editor.day} zone={zone} books={books} initialKind={editor.kind}
       onClose={() => setEditor(null)} onSaved={() => { setEditor(null); refresh() }} />}
     {manualOpen && <ManualLog onClose={() => setManualOpen(false)} onSave={async data => {
