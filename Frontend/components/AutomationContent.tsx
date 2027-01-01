@@ -161,6 +161,8 @@ export default function AutomationContent() {
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Any</SelectItem>
                     {filters[current.trigger]?.map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
                 </Select></label>}
+              {current.trigger === "news.article.matched" && <label className="mt-3 grid gap-1 text-sm">Topic name (optional, case sensitive)
+                <Input placeholder="Speech · STT & TTS" value={current.kind_filter || ""} onChange={e => patch({ kind_filter: e.target.value })} /></label>}
               {current.trigger === "finance.transaction.created" && <label className="mt-3 grid gap-1 text-sm">Minimum amount
                 <Input type="number" min="0" step="0.01" value={(current.min_cents || 0) / 100} onChange={e => patch({ min_cents: Math.round(Number(e.target.value) * 100) })} /></label>}
               {schedules.includes(current.trigger) && <div className="mt-3 grid gap-3 sm:grid-cols-2">
