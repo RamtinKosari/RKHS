@@ -19,6 +19,7 @@ streaming, and a Netflix-style personal cinema.
   reader, and reading metadata (see [Personal Bookshelf](#personal-bookshelf))
 - **Chat** — public messaging, private groups and file sharing (see [Chat](CHAT.md))
 - **Planner** — calendars, tasks, study schedules and time tracking (see [Planner & Calendar](PLANNER.md))
+- **Finance** — local ledger, budgets and recurring payments (see [Personal Finance](FINANCE.md))
 
 ## Quick Start
 
