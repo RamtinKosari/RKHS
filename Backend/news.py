@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies, proxy_bypass
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -70,6 +70,34 @@ GENERAL_TECH_FEEDS = [
     ("Phoronix", "https://www.phoronix.com/rss.php", "rss"),
     ("InfoQ", "https://www.infoq.com/feed/", "rss"),
 ]
+SPEECH_NEWS_FEEDS = [
+    ("TestingCatalog", "https://www.testingcatalog.com/rss/", "rss"),
+    ("Durov’s Code", "https://durovscode.com/rss", "rss"),
+    ("MarkTechPost", "https://www.marktechpost.com/feed/", "rss"),
+]
+MODEL_NEWS_FEEDS = [
+    ("NVIDIA Developer", "https://developer.nvidia.com/blog/feed/", "rss"),
+    ("NVIDIA Blog", "https://blogs.nvidia.com/feed/", "rss"),
+    ("AMD ROCm Blog", "https://rocm.blogs.amd.com/blog/atom.xml", "rss"),
+    ("AMD ROCm Releases", "https://github.com/ROCm/ROCm/releases.atom", "rss"),
+    ("NVIDIA NeMo Releases", "https://github.com/NVIDIA/NeMo/releases.atom", "rss"),
+    ("Qwen Blog", "https://qwenlm.github.io/blog/index.xml", "rss"),
+]
+HF_MODEL_AUTHORS = ("Qwen", "nvidia", "amd", "HuggingFace", "TelegramMessenger")
+
+
+def model_feed_url(author):
+    return f"https://huggingface.co/api/models?author={author}&sort=createdAt&direction=-1&limit=30&full=true"
+
+
+def valid_model_feed(url):
+    p = urlsplit(url)
+    query = parse_qs(p.query)
+    return (p.scheme == "https" and p.netloc == "huggingface.co" and p.path == "/api/models"
+            and len(query.get("author", [])) == 1
+            and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", query["author"][0])))
+
+
 TOPICS = [
     ("Language models", "#6366f1", ["language model", "language models", "large language", "LLM", "LLMs", "transformer", "transformers", "generative AI"]),
     ("Small & local models", "#0ea5e9", ["small language model", "small language models", "SLM", "quantization", "quantisation", "on-device", "edge AI", "low-resource", "GGUF", "distillation", "efficient language"]),
@@ -287,6 +315,28 @@ def feed_image(entry, fields, base):
 
 
 def parse_feed(data, kind, base):
+    if kind == "hf_models":
+        rows = json.loads(data)
+        if not isinstance(rows, list):
+            raise ValueError("Invalid Hugging Face model response.")
+        result = []
+        for row in rows[:100]:
+            if not isinstance(row, dict) or row.get("private") or row.get("gated") or row.get("disabled"):
+                continue
+            ident = row.get("id") or row.get("modelId")
+            if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", ident):
+                continue
+            created = date_stamp(row.get("createdAt")) or date_stamp(row.get("lastModified"))
+            task = row.get("pipeline_tag") or "Not specified"
+            tags = row.get("tags") or []
+            license_name = next((t[8:] for t in tags if isinstance(t, str) and t.startswith("license:")), "")
+            summary = "Hugging Face model card · Task: " + str(task)
+            if license_name:
+                summary += " · License: " + license_name
+            result.append(dict(title=ident, url="https://huggingface.co/" + ident,
+                               summary=summary, published=created or time.time(), score=None, image_url="",
+                               venue="", authors=ident.split("/")[0], date_inferred=created is None))
+        return result
     if kind == "hf_papers":
         rows = json.loads(data)
         if not isinstance(rows, list):
@@ -389,6 +439,7 @@ class News:
         self.worker = None
         self.wake = threading.Event()
         self.image_slots = threading.BoundedSemaphore(4)
+        self.search_index_supported = None
 
     @contextlib.contextmanager
     def connect(self):
@@ -416,6 +467,7 @@ class News:
             CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
             CREATE TABLE IF NOT EXISTS collection_items(collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
                 article_id TEXT REFERENCES articles(id) ON DELETE CASCADE, PRIMARY KEY(collection_id, article_id));
+            CREATE INDEX IF NOT EXISTS news_collection_article ON collection_items(article_id);
             CREATE TABLE IF NOT EXISTS news_images(article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
                 mime TEXT, data BLOB, attempted REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS reading(id INTEGER PRIMARY KEY, article_id TEXT REFERENCES articles(id) ON DELETE CASCADE,
@@ -463,6 +515,19 @@ class News:
                     for name, url, kind in GENERAL_TECH_FEEDS:
                         db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
                                    (name, url, kind))
+            if not db.execute("SELECT 1 FROM meta WHERE key='speech_news_sources_v1'").fetchone():
+                if db.execute("INSERT OR IGNORE INTO meta VALUES ('speech_news_sources_v1','1')").rowcount:
+                    for name, url, kind in SPEECH_NEWS_FEEDS:
+                        db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
+                                   (name, url, kind))
+            if not db.execute("SELECT 1 FROM meta WHERE key='model_news_sources_v1'").fetchone():
+                if db.execute("INSERT OR IGNORE INTO meta VALUES ('model_news_sources_v1','1')").rowcount:
+                    sources = MODEL_NEWS_FEEDS + [(f"Hugging Face · {author}", model_feed_url(author), "hf_models")
+                                                  for author in HF_MODEL_AUTHORS]
+                    for name, url, kind in sources:
+                        db.execute("INSERT OR IGNORE INTO feeds(name,url,kind,enabled,interval,category) VALUES (?,?,?,1,60,'technology')",
+                                   (name, url, kind))
+            self.ensure_search_index(db)
             yield db
             db.commit()
         except Exception:
@@ -470,6 +535,39 @@ class News:
             raise
         finally:
             db.close()
+
+    def ensure_search_index(self, db):
+        """Install an external-content trigram index when SQLite supports it."""
+        if self.search_index_supported is False:
+            return
+        if db.execute("SELECT 1 FROM meta WHERE key='search_trigram_v1'").fetchone():
+            return
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM meta WHERE key='search_trigram_v1'").fetchone():
+            return
+        try:
+            db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS news_search USING fts5(
+                title, summary, source, content='articles', content_rowid='rowid', tokenize='trigram')""")
+        except sqlite3.OperationalError as exc:
+            if "no such module" in str(exc) or "no such tokenizer" in str(exc):
+                self.search_index_supported = False
+                return
+            raise
+        for statement in (
+            """CREATE TRIGGER IF NOT EXISTS news_search_insert AFTER INSERT ON articles BEGIN
+                INSERT INTO news_search(rowid,title,summary,source) VALUES(new.rowid,new.title,new.summary,new.source); END""",
+            """CREATE TRIGGER IF NOT EXISTS news_search_delete AFTER DELETE ON articles BEGIN
+                INSERT INTO news_search(news_search,rowid,title,summary,source)
+                VALUES('delete',old.rowid,old.title,old.summary,old.source); END""",
+            """CREATE TRIGGER IF NOT EXISTS news_search_update AFTER UPDATE OF title,summary,source ON articles BEGIN
+                INSERT INTO news_search(news_search,rowid,title,summary,source)
+                VALUES('delete',old.rowid,old.title,old.summary,old.source);
+                INSERT INTO news_search(rowid,title,summary,source) VALUES(new.rowid,new.title,new.summary,new.source); END""",
+        ):
+            db.execute(statement)
+        db.execute("INSERT INTO news_search(news_search) VALUES('rebuild')")
+        db.execute("INSERT INTO meta VALUES ('search_trigram_v1','1')")
 
     def rebuild_topics(self, db):
         db.execute("DELETE FROM article_topics")
@@ -626,18 +724,23 @@ def topic_json(row):
     return d
 
 
-def article_json(db, row, detail=False):
+def article_json(db, row, detail=False, relations=None):
     d = dict(row)
     d["read"] = bool(d.pop("is_read"))
     for k in ("saved", "favorite"):
         d[k] = bool(d[k])
-    d["topic_ids"] = [r[0] for r in db.execute("SELECT topic_id FROM article_topics WHERE article_id=?", (d["id"],))]
-    d["collection_ids"] = [r[0] for r in db.execute("SELECT collection_id FROM collection_items WHERE article_id=?", (d["id"],))]
-    d["cached"] = bool(d["body"])
-    d["highlights"] = json.loads(d["highlights"])
-    if not detail:
+    if relations is None:
+        d["topic_ids"] = [r[0] for r in db.execute("SELECT topic_id FROM article_topics WHERE article_id=?", (d["id"],))]
+        d["collection_ids"] = [r[0] for r in db.execute("SELECT collection_id FROM collection_items WHERE article_id=?", (d["id"],))]
+    else:
+        d["topic_ids"] = relations[0].get(d["id"], [])
+        d["collection_ids"] = relations[1].get(d["id"], [])
+    d["cached"] = bool(d.get("cached", d.get("body", "")))
+    if detail:
+        d["highlights"] = json.loads(d["highlights"])
+    else:
         for key in ("body", "note", "highlights"):
-            d.pop(key)
+            d.pop(key, None)
     return d
 
 
@@ -740,9 +843,6 @@ def make_blueprint(news):
                 raise ValueError("Invalid start time.")
             conditions.append("a.published>=?")
             args.append(since)
-        if q:
-            conditions.append("(instr(lower(a.title),lower(?)) OR instr(lower(a.summary),lower(?)) OR instr(lower(a.source),lower(?)))")
-            args.extend([q] * 3)
         for key, clause in (("topic", "EXISTS(SELECT 1 FROM article_topics t WHERE t.article_id=a.id AND t.topic_id=?)"),
                             ("feed", "a.feed_id=?"),
                             ("collection", "EXISTS(SELECT 1 FROM collection_items c WHERE c.article_id=a.id AND c.collection_id=?)")):
@@ -772,11 +872,30 @@ def make_blueprint(news):
             raise ValueError("Unknown sort.")
         if request.args.get("sort") == "top":
             conditions.append("a.score IS NOT NULL")
-        where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with news.connect() as db:
+            if q:
+                indexed = len(q) >= 3 and "\x00" not in q and bool(
+                    db.execute("SELECT 1 FROM meta WHERE key='search_trigram_v1'").fetchone())
+                if indexed:
+                    conditions.append("a.rowid IN (SELECT rowid FROM news_search WHERE news_search MATCH ?)")
+                    args.append('"' + q.replace('"', '""') + '"')
+                else:
+                    conditions.append("(instr(lower(a.title),lower(?)) OR instr(lower(a.summary),lower(?)) OR instr(lower(a.source),lower(?)))")
+                    args.extend([q] * 3)
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
             total = db.execute("SELECT count(*) FROM articles a" + where, args).fetchone()[0]
-            rows = db.execute("SELECT a.* FROM articles a" + where + " ORDER BY " + order + ",a.id LIMIT 40 OFFSET ?", [*args, offset])
-            return jsonify(items=[article_json(db, r) for r in rows], total=total)
+            rows = db.execute("""SELECT a.id,a.feed_id,a.source,a.title,a.url,substr(a.summary,1,600) AS summary,a.published,a.score,
+                a.category,a.image_url,a.venue,a.authors,a.date_inferred,a.saved,a.favorite,a.is_read,
+                (a.body<>'') AS cached FROM articles a""" + where + " ORDER BY " + order + ",a.id LIMIT 40 OFFSET ?", [*args, offset]).fetchall()
+            ids = [r["id"] for r in rows]
+            relations = ({}, {})
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                for table, column, mapping in (("article_topics", "topic_id", relations[0]),
+                                               ("collection_items", "collection_id", relations[1])):
+                    for ident, value in db.execute(f"SELECT article_id,{column} FROM {table} WHERE article_id IN ({placeholders})", ids):
+                        mapping.setdefault(ident, []).append(value)
+            return jsonify(items=[article_json(db, r, relations=relations) for r in rows], total=total)
 
     @bp.get("/articles/<ident>")
     def get_article(ident):
@@ -905,10 +1024,12 @@ def make_blueprint(news):
             name = text_field(data.get("name"), "Feed name", 150)
             url = canonical_url(data.get("url"))
             kind = data.get("kind", "rss")
-            if kind not in ("rss", "hf_papers"):
+            if kind not in ("rss", "hf_papers", "hf_models"):
                 raise ValueError("Unsupported feed type.")
             if kind == "hf_papers" and url != "https://huggingface.co/api/daily_papers":
                 raise ValueError("Daily Papers requires the Hugging Face API URL.")
+            if kind == "hf_models" and not valid_model_feed(url):
+                raise ValueError("Model feeds require a Hugging Face models API URL with an author.")
             category = data.get("category", "paper" if kind == "hf_papers" or "arxiv.org/" in url else "technology")
             if category not in ("paper", "technology"):
                 raise ValueError("Invalid news category.")

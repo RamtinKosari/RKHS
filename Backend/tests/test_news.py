@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
-from Backend.news import MAX_RESPONSE, TECH_FEEDS, GENERAL_TECH_FEEDS, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
+from Backend.news import MAX_RESPONSE, TECH_FEEDS, GENERAL_TECH_FEEDS, SPEECH_NEWS_FEEDS, MODEL_NEWS_FEEDS, HF_MODEL_AUTHORS, model_feed_url, News, canonical_url, make_blueprint, matches, parse_feed, public_fetch, safe_xml
 from Backend.automation import Automation, make_blueprint as automation_blueprint
 
 
@@ -70,7 +70,7 @@ class NewsTests(unittest.TestCase):
 
     def test_technology_sources_migrate_once_and_show_counts(self):
         with self.news.connect() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS) + len(GENERAL_TECH_FEEDS))
+            self.assertEqual(db.execute("SELECT count(*) FROM feeds WHERE category='technology'").fetchone()[0], 3 + len(TECH_FEEDS) + len(GENERAL_TECH_FEEDS) + len(SPEECH_NEWS_FEEDS) + len(MODEL_NEWS_FEEDS) + len(HF_MODEL_AUTHORS))
             db.execute("DELETE FROM feeds WHERE url=?", (TECH_FEEDS[0][1],))
             db.execute("DELETE FROM meta WHERE key='technology_sources_v1'")
         with self.news.connect() as db:
@@ -106,6 +106,35 @@ class NewsTests(unittest.TestCase):
             response.read.return_value = b"invalid gzip"
             with self.assertRaisesRegex(ValueError, "Invalid compressed"):
                 public_fetch("https://example.org/feed")
+
+    def test_indexed_search_literal_updates_and_deletes(self):
+        _, article = self.ingest()
+        self.assertEqual(self.client.get(self.base + "/articles?q=inyAS").json["total"], 1)
+        self.assertEqual(self.client.get(self.base + "/articles?q=AS").json["total"], 1)
+        with self.news.connect() as db:
+            db.execute("UPDATE articles SET title=?,summary=? WHERE id=?", ('C++ "speech"', "", article["id"]))
+        from urllib.parse import quote
+        self.assertEqual(self.client.get(self.base + "/articles?q=" + quote('C++ "speech"')).json["total"], 1)
+        with self.news.connect() as db:
+            db.execute("DELETE FROM articles WHERE id=?", (article["id"],))
+        self.assertEqual(self.client.get(self.base + "/articles?q=inyAS").json["total"], 0)
+
+    def test_hugging_face_model_feed(self):
+        data = json.dumps([{"id": "TelegramMessenger/TinyASR", "createdAt": "2026-12-29T12:00:00Z",
+                            "pipeline_tag": "automatic-speech-recognition", "tags": ["license:apache-2.0"]},
+                           {"id": "../invalid"}]).encode()
+        items = parse_feed(data, "hf_models", "")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://huggingface.co/TelegramMessenger/TinyASR")
+        self.assertIn("automatic-speech-recognition", items[0]["summary"])
+        self.assertFalse(items[0]["date_inferred"])
+        bad = self.client.post(self.base + "/feeds", json={"name": "Bad", "kind": "hf_models", "url": "https://example.org/api/models?author=Qwen"})
+        self.assertEqual(bad.status_code, 400)
+        good = self.client.post(self.base + "/feeds", json={"name": "Model test", "kind": "hf_models", "url": model_feed_url("Example")})
+        self.assertEqual(good.status_code, 200)
+        with patch("Backend.news.public_fetch", return_value=(data, "application/json", "", model_feed_url("Example"))):
+            self.news.refresh(good.json["id"])
+        self.assertEqual(self.client.get(self.base + "/articles?q=TinyASR").json["total"], 1)
 
     def test_ingestion_search_events_and_errors(self):
         fid, article = self.ingest()
