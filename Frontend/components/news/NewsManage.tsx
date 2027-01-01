@@ -65,7 +65,7 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
       {section !== "settings" && <Button onClick={() => section === "feeds" ? feedEdit(blankFeed()) : section === "topics" ? topicEdit(blankTopic()) : collectionEdit()}><Plus /> Add {section === "feeds" ? "feed" : section === "topics" ? "topic" : "collection"}</Button>}
     </div>
     {section === "feeds" && <>
-      <p className="text-sm text-muted-foreground">RSS and Atom sources are fetched by the server. Daily Papers uses Hugging Face community votes.</p>
+      <p className="text-sm text-muted-foreground">RSS and Atom sources are fetched by the server. Counts show stored articles and those published in the last seven days. Publishers may return only a limited set of recent posts.</p>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" onClick={() => fileRef.current?.click()}><Upload /> Import OPML</Button>
         <input ref={fileRef} type="file" accept=".opml,.xml,text/xml" hidden onChange={e => void importOpml(e.target.files?.[0])} />
@@ -75,6 +75,7 @@ export default function NewsManage({ section, data, onChange, onCollection, onEr
         <div className="min-w-0 flex-1"><div className="font-medium">{f.name} {!f.enabled && <span className="text-xs text-muted-foreground">· Paused</span>}</div>
           <p className="break-all text-xs text-muted-foreground">{f.url}</p>
           <p className="mt-1 text-xs text-muted-foreground">{f.category === "paper" ? "Papers" : "Technology"} · Last success {newsDate(f.last_success)} · Every {f.interval} min</p>
+          <p className="mt-1 text-xs text-muted-foreground">{f.recent_count ?? 0} in the last 7 days · {f.total_count ?? 0} stored</p>
           {f.error && <p className="mt-1 text-xs text-destructive">{f.error}</p>}</div>
         <Button size="icon-sm" variant="outline" aria-label={"Refresh " + f.name} disabled={busy} onClick={() => void run(() => studioApi("news/feeds/" + f.id + "/refresh", "POST"))}><RefreshCw /></Button>
         {actionButtons("feeds", f.id, f.name, () => feedEdit(f))}

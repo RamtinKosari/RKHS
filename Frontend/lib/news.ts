@@ -1,6 +1,6 @@
 export type NewsCategory = "paper" | "technology"
 export type TopicScope = NewsCategory | "all"
-export type Feed = { id: number; name: string; url: string; kind: "rss" | "hf_papers"; category: NewsCategory; default_venue: string; enabled: boolean; interval: number; last_fetch: number | null; last_success: number | null; error: string | null }
+export type Feed = { id: number; name: string; url: string; kind: "rss" | "hf_papers"; category: NewsCategory; default_venue: string; enabled: boolean; interval: number; last_fetch: number | null; last_success: number | null; error: string | null; total_count?: number; recent_count?: number }
 export type Topic = { id: number; name: string; color: string; keywords: string[]; exclude: string[]; scope: TopicScope; description: string; venues: string[]; match_mode: "any" | "all"; enabled: boolean; alert: boolean }
 export type Collection = { id: number; name: string; count: number }
 export type Highlight = { start: number; end: number; color: "yellow" | "green" | "blue" | "pink"; comment: string }
