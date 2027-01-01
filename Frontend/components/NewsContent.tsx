@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Radar, Boxes, Tags, Rss, Sparkles } from "lucide-react"
+import { Activity, Archive, BookOpen, Bookmark, CircleDot, Cpu, FolderOpen, Layers, Newspaper, RefreshCw, Search, Settings2, Star, Radar, Boxes, Network, Tags, Rss, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,17 +12,19 @@ import NewsReader from "./news/NewsReader"
 import NewsManage from "./news/NewsManage"
 import NewsStats from "./news/NewsStats"
 import NewsImage from "./news/NewsImage"
+import PaperNetwork from "./news/PaperNetwork"
 import ModelExplorer from "./news/ModelExplorer"
 import ResearchRadar from "./news/ResearchRadar"
 import LinkedInLinkDialog from "./news/LinkedInLinkDialog"
 
-type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models"
+type Section = "dashboard" | "technology" | "papers" | "unread" | "all" | "saved" | "favorites" | "offline" | "collections" | "topics" | "feeds" | "stats" | "settings" | "radar" | "models" | "network"
 const sections: { id: Section; label: string; icon: typeof Newspaper }[] = [
   { id: "dashboard", label: "Dashboard", icon: Newspaper }, { id: "technology", label: "Technology", icon: Cpu },
   { id: "papers", label: "Papers", icon: BookOpen }, { id: "all", label: "All articles", icon: Layers },
   { id: "unread", label: "Unread", icon: CircleDot }, { id: "saved", label: "Saved", icon: Bookmark }, { id: "favorites", label: "Favorites", icon: Star },
   { id: "offline", label: "Offline", icon: Archive }, { id: "collections", label: "Collections", icon: FolderOpen },
   { id: "topics", label: "Topics", icon: Tags }, { id: "feeds", label: "Feeds", icon: Rss },
+  { id: "network", label: "Paper Network", icon: Network },
   { id: "models", label: "Model Explorer", icon: Boxes },
   { id: "radar", label: "Research Radar", icon: Radar },
   { id: "stats", label: "Statistics", icon: Activity }, { id: "settings", label: "Settings", icon: Settings2 },
@@ -40,6 +42,7 @@ export default function NewsContent() {
   const [range, setRange] = useState<NewsRange>("7")
   const [venue, setVenue] = useState("all")
   const [offset, setOffset] = useState(0)
+  const [networkPaper, setNetworkPaper] = useState<string | null>(null)
   const [article, setArticle] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
@@ -92,7 +95,7 @@ export default function NewsContent() {
     studioApi<ArticlePage>("news/articles?sort=top&days=30").then(d => { if (live) setTop(d.items.filter(a => a.score !== null).slice(0, 5)) }).catch(() => {})
     return () => { live = false }
   }, [section, revision])
-  function navigate(s: Section) { setSection(s); setQuery(""); setTopic("all"); setFeed("all"); setCollection("all"); setOffset(0); setSort("latest"); setVenue("all"); setRange(["dashboard", "technology", "papers"].includes(s) ? "7" : "all"); setError("") }
+  function navigate(s: Section) { if (s === "network") setNetworkPaper(null); setSection(s); setQuery(""); setTopic("all"); setFeed("all"); setCollection("all"); setOffset(0); setSort("latest"); setVenue("all"); setRange(["dashboard", "technology", "papers"].includes(s) ? "7" : "all"); setError("") }
   async function refresh() {
     setRefreshing(true); setError("")
     try {
@@ -147,6 +150,7 @@ export default function NewsContent() {
         {overview && !listSection && ["feeds", "topics", "collections", "settings"].includes(section) &&
           <NewsManage section={section as "feeds" | "topics" | "collections" | "settings"} data={overview} onChange={() => { change(); void loadOverview() }}
             onCollection={id => { setCollection(String(id)); setOffset(0) }} onError={setError} />}
+        {section === "network" && <PaperNetwork initial={networkPaper} />}
         {section === "models" && <ModelExplorer />}
         {section === "radar" && <ResearchRadar onOpen={setArticle} />}
         {section === "stats" && <NewsStats revision={revision} onError={setError} />}
@@ -198,6 +202,6 @@ export default function NewsContent() {
         </>}
       </div>
     </div>
-    {article && overview && <NewsReader key={article} id={article} collections={overview.collections} showImages={overview.show_images} onClose={() => setArticle(null)} onChange={() => { change(); void loadOverview() }} />}
+    {article && overview && <NewsReader key={article} id={article} onNetwork={id => { setArticle(null); setNetworkPaper(id); setSection("network") }} collections={overview.collections} showImages={overview.show_images} onClose={() => setArticle(null)} onChange={() => { change(); void loadOverview() }} />}
   </section>
 }

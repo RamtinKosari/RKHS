@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Archive, Bookmark, ExternalLink, Languages, Maximize2, Minimize2, NotebookPen, Radar, Star, Trash2 } from "lucide-react"
+import { Archive, Bookmark, ExternalLink, Languages, Maximize2, Minimize2, NotebookPen, Network, Radar, Star, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { studioApi } from "@/lib/studio-api"
@@ -16,8 +16,8 @@ const colors: Record<Highlight["color"], string> = {
 }
 type Selection = { start: number; end: number; text: string }
 
-export default function NewsReader({ id, collections, showImages, onClose, onChange }: {
-  id: string; collections: Collection[]; showImages: boolean; onClose: () => void; onChange: () => void
+export default function NewsReader({ id, collections, showImages, onClose, onChange, onNetwork }: {
+  id: string; onNetwork: (id: string) => void; collections: Collection[]; showImages: boolean; onClose: () => void; onChange: () => void
 }) {
   const [article, setArticle] = useState<Article | null>(null)
   const [note, setNote] = useState("")
@@ -157,6 +157,7 @@ export default function NewsReader({ id, collections, showImages, onClose, onCha
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void patch({ favorite: !article.favorite })}><Star className={cn("size-4", article.favorite && "fill-amber-400 text-amber-400")} /> Favorite</Button>
           {!article.manual && <Button size="sm" variant="outline" disabled={busy || article.cached} onClick={() => void cache()}><Archive className="size-4" />{article.cached ? "Available offline" : "Cache article"}</Button>}
           {!!article.manual && <Button size="sm" variant="outline" disabled={busy} onClick={() => void removeLink()}><Trash2 className="size-4" /> Remove link</Button>}
+          {article.category === "paper" && <Button size="sm" variant="outline" onClick={() => onNetwork(id)}><Network className="size-4" /> Paper Network</Button>}
           {article.category === "paper" && <Button size="sm" variant="outline" disabled={busy || tracked} onClick={() => void trackPaper()}><Radar className="size-4" />{tracked ? "Tracking paper" : "Track in Radar"}</Button>}
           {article.category === "paper" && arxivPdf(article.url) && <Button size="sm" variant="outline" asChild><a href={arxivPdf(article.url)} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Paper PDF</a></Button>}
           <Button size="sm" variant="outline" asChild><a href={article.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> Publisher</a></Button>

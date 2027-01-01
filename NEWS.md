@@ -105,3 +105,7 @@ Open a paper and choose **Track in Radar**. Research Radar resolves its title ag
 ## Model Explorer
 
 Browse model cards already indexed from Hugging Face, or enter an organization/model ID. Refresh metadata on demand and compare up to three models. The explorer shows available tasks, licenses, access, parameter counts, languages and file formats. Format sizes sum files of that format in the repository and may include multiple quantizations. They are not measured RAM or VRAM requirements. Missing metadata stays unknown. No weights are downloaded. The Hugging Face API must be reachable through the server’s public-address guard.
+
+## Paper Network
+
+Open a paper and choose **Paper Network**, or select a recent paper in the network view. The graph shows up to eight matched references and eight recent citing papers from OpenAlex. Select a node to explore its neighborhood. The server caches each view for 24 hours and offers a manual refresh. Exact title matching can fail or be ambiguous. Unmatched references and papers outside OpenAlex are not shown.
