@@ -1,0 +1,458 @@
+"use client"
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { Check, Copy, Download, File, Image as ImageIcon, LockKeyhole, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pencil, Plus, Reply, Search, Send, Smile, Trash2, Upload, UserRound, X } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { cn } from "@/lib/utils"
+import { CHAT_STORAGE, PUBLIC_ROOM, REACTIONS, ChatRequestError, chatFile, chatRequest, chatSize, type ChatAttachment, type ChatMessage, type ChatRoom, type SavedRoom } from "@/lib/chat"
+
+type Saved = { identity?: string; name?: string; rooms?: SavedRoom[] }
+type Dialog = "create" | "join" | "name" | "info" | "password" | null
+const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`
+
+function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") close() }
+    window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key)
+  }, [close])
+  return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}>
+    <section role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-md space-y-4 rounded-2xl border bg-background p-5 shadow-xl">
+      <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">{title}</h2>
+        <Button size="icon-sm" variant="ghost" aria-label="Close dialog" onClick={close}><X /></Button></div>
+      {children}
+    </section>
+  </div>
+}
+
+function Attachment({ item, room, token }: { item: ChatAttachment; room: string; token?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [url, setUrl] = useState("")
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState("")
+  const [downloading, setDownloading] = useState(false)
+  const image = item.mime.startsWith("image/")
+  const media = image || item.mime.startsWith("video/") || item.mime.startsWith("audio/")
+  useEffect(() => {
+    if (!image || !ref.current || typeof IntersectionObserver === "undefined") return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { setOpen(true); observer.disconnect() }
+    }, { rootMargin: "100px" })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [image])
+  useEffect(() => {
+    if (!media || !open || !ref.current) return
+    const controller = new AbortController()
+    let objectUrl = ""
+    chatFile(room, item.id, token, true, controller.signal).then((blob) => {
+      if (!controller.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
+    }).catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Preview unavailable.") })
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setUrl("") }
+  }, [room, item.id, token, media, open])
+  async function download() {
+    setDownloading(true); setError("")
+    try {
+      const blob = await chatFile(room, item.id, token)
+      const href = URL.createObjectURL(blob), a = document.createElement("a")
+      a.href = href; a.download = item.name; a.click(); window.setTimeout(() => URL.revokeObjectURL(href), 1000)
+    } catch (e) { setError(e instanceof Error ? e.message : "Download failed.") } finally { setDownloading(false) }
+  }
+  return <div ref={ref} className="space-y-2 rounded-xl border bg-background/50 p-2.5">
+    <div className="flex items-center gap-2">
+      {image ? <ImageIcon className="size-4 shrink-0 text-muted-foreground" /> : <File className="size-4 shrink-0 text-muted-foreground" />}
+      <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.name}</p><p className="text-xs text-muted-foreground">{chatSize(item.size)}</p></div>
+      {media && <Button variant="ghost" size="sm" onClick={() => setOpen(!open)}>{open ? "Hide" : "Preview"}</Button>}
+      <Button variant="ghost" size="icon-sm" aria-label={`Download ${item.name}`} disabled={downloading} onClick={() => void download()}><Download /></Button>
+    </div>
+    {open && !url && !error && <p className="text-xs text-muted-foreground">Loading preview…</p>}
+    {/* Authenticated media is loaded as a local blob after the user requests it. */}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    {url && image && <><img src={url} alt={item.name} className="max-h-80 max-w-full rounded-lg object-contain" /></>}
+    {url && item.mime.startsWith("video/") && <video src={url} controls className="max-h-80 max-w-full rounded-lg" />}
+    {url && item.mime.startsWith("audio/") && <audio src={url} controls className="max-w-full" />}
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </div>
+}
+
+function MessageCard({ message: m, room, token, onReply, onEdit, onDelete, onReact }: {
+  message: ChatMessage; room: string; token?: string; onReply: (m: ChatMessage) => void
+  onEdit: (m: ChatMessage) => void; onDelete: (m: ChatMessage) => void; onReact: (m: ChatMessage, emoji: string) => void
+}) {
+  const [menu, setMenu] = useState<"actions" | "reactions" | null>(null)
+  const date = new Date(m.createdAt)
+  return <article className={cn("group flex gap-3", m.mine && "flex-row-reverse")}>
+    <div className={cn("flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold", m.mine ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+      {m.author.slice(0, 1).toUpperCase()}
+    </div>
+    <div className={cn("min-w-0 max-w-[85%] space-y-1", m.mine && "flex flex-col items-end")}>
+      <div className="flex flex-wrap items-baseline gap-2 text-xs">
+        <span className="font-semibold">{m.author}</span><time dateTime={m.createdAt} className="text-muted-foreground">{date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
+        {m.editedAt && !m.deleted && <span className="text-muted-foreground">edited</span>}
+      </div>
+      <div className={cn("space-y-2 rounded-2xl px-3.5 py-2.5", m.mine ? "rounded-tr-sm bg-primary/10" : "rounded-tl-sm bg-muted", m.deleted && "italic text-muted-foreground")}>
+        {m.reply && <div className="border-l-2 border-primary/50 pl-2 text-xs text-muted-foreground">
+          <span className="font-medium">{m.reply.author}</span> · {m.reply.body || "Attachment"}</div>}
+        {m.deleted ? <p className="text-sm">Message deleted</p> : <>
+          {m.body && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
+          {m.attachments.map((a) => <Attachment key={a.id} item={a} room={room} token={token} />)}
+        </>}
+      </div>
+      {!m.deleted && <div className="relative flex flex-wrap items-center gap-1">
+        {m.reactions.map((r) => <button key={r.emoji} className={cn("rounded-full border px-2 py-0.5 text-xs", r.mine && "border-primary bg-primary/10")}
+          onClick={() => onReact(m, r.emoji)}>{r.emoji} {r.count}</button>)}
+        <Button variant="ghost" size="icon-xs" aria-label="Add reaction" onClick={() => setMenu(menu === "reactions" ? null : "reactions")}><Smile /></Button>
+        <Button variant="ghost" size="icon-xs" aria-label="Message actions" onClick={() => setMenu(menu === "actions" ? null : "actions")}><MoreHorizontal /></Button>
+        {menu === "reactions" && <div className="absolute top-full z-10 flex gap-1 rounded-lg border bg-background p-1 shadow-lg">
+          {REACTIONS.map((emoji) => <button key={emoji} className="rounded px-2 py-1 hover:bg-muted" onClick={() => { onReact(m, emoji); setMenu(null) }}>{emoji}</button>)}</div>}
+        {menu === "actions" && <div className="absolute top-full z-10 min-w-32 rounded-lg border bg-background p-1 shadow-lg">
+          <button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onReply(m); setMenu(null) }}><Reply className="size-4" /> Reply</button>
+          {m.mine && <><button className="flex w-full items-center gap-2 rounded p-2 text-sm hover:bg-muted" onClick={() => { onEdit(m); setMenu(null) }}><Pencil className="size-4" /> Edit</button>
+            <button className="flex w-full items-center gap-2 rounded p-2 text-sm text-destructive hover:bg-muted" onClick={() => { onDelete(m); setMenu(null) }}><Trash2 className="size-4" /> Delete</button></>}
+        </div>}
+      </div>}
+    </div>
+  </article>
+}
+
+export default function ChatContent() {
+  const [identity, setIdentity] = useState("")
+  const identityRef = useRef("")
+  const creatingIdentity = useRef<Promise<string> | null>(null)
+  const [name, setName] = useState("Guest")
+  const [savedRooms, setSavedRooms] = useState<SavedRoom[]>([])
+  const [rooms, setRooms] = useState<ChatRoom[]>([PUBLIC_ROOM])
+  const [active, setActive] = useState(PUBLIC_ROOM.id)
+  const activeRef = useRef(PUBLIC_ROOM.id)
+  const [ready, setReady] = useState(false)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [more, setMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [connectionError, setConnectionError] = useState("")
+  const [dialog, setDialog] = useState<Dialog>(null)
+  const [fieldName, setFieldName] = useState("")
+  const [password, setPassword] = useState("")
+  const [invite, setInvite] = useState("")
+  const [copied, setCopied] = useState(false)
+  const [body, setBody] = useState("")
+  const [files, setFiles] = useState<File[]>([])
+  const [reply, setReply] = useState<ChatMessage | null>(null)
+  const [editing, setEditing] = useState<ChatMessage | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const [results, setResults] = useState<ChatMessage[] | null>(null)
+  const [drop, setDrop] = useState(false)
+  const [unread, setUnread] = useState(false)
+  const scroll = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const stick = useRef(true)
+  const lastId = useRef(0)
+  const room = rooms.find((r) => r.id === active) || PUBLIC_ROOM
+  const token = savedRooms.find((r) => r.id === active)?.token
+
+  useEffect(() => {
+    let cancelled = false
+    async function restore() {
+      let saved: Saved = {}
+      try { saved = JSON.parse(localStorage.getItem(CHAT_STORAGE) || "{}") as Saved } catch { /* use defaults */ }
+      const nextName = typeof saved.name === "string" && saved.name ? saved.name : `Guest ${Math.floor(1000 + Math.random() * 9000)}`
+      const nextIdentity = typeof saved.identity === "string" ? saved.identity : ""
+      const savedList = Array.isArray(saved.rooms) ? saved.rooms.filter((r) => r && typeof r.id === "string" && typeof r.token === "string") : []
+      const restored = await Promise.all(savedList.map(async (r) => {
+        try {
+          const info = await chatRequest<ChatRoom>(roomPath(r.id), { token: r.token, identity: nextIdentity })
+          return { info, saved: r }
+        } catch { return null }
+      }))
+      if (cancelled) return
+      identityRef.current = nextIdentity; setIdentity(nextIdentity); setName(nextName)
+      const valid = restored.filter((r): r is NonNullable<typeof r> => !!r)
+      setRooms([PUBLIC_ROOM, ...valid.map((r) => r.info)])
+      setSavedRooms(savedList); setReady(true)
+    }
+    void restore()
+    return () => { cancelled = true }
+  }, [])
+  useEffect(() => {
+    if (!ready) return
+    try { localStorage.setItem(CHAT_STORAGE, JSON.stringify({ identity, name, rooms: savedRooms })) } catch { /* storage unavailable */ }
+  }, [identity, name, savedRooms, ready])
+
+  const ensureIdentity = useCallback(async () => {
+    if (identityRef.current) return identityRef.current
+    if (!creatingIdentity.current) {
+      creatingIdentity.current = chatRequest<{ token: string }>("/identity", { method: "POST", json: { name } })
+        .then((r) => { identityRef.current = r.token; setIdentity(r.token); return r.token })
+        .finally(() => { creatingIdentity.current = null })
+    }
+    return creatingIdentity.current
+  }, [name])
+
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false, inFlight = false, first = true
+    const controller = new AbortController()
+    async function poll() {
+      if (inFlight) return
+      inFlight = true
+      try {
+        const data = await chatRequest<{ messages: ChatMessage[]; more: boolean }>(roomPath(active) + "/messages", {
+          identity, token, signal: controller.signal,
+        })
+        if (cancelled) return
+        setConnectionError("")
+        if (first) { setMessages(data.messages); setMore(data.more); first = false }
+        else {
+          const newest = data.messages.at(-1)?.id || 0
+          if (newest > lastId.current && !stick.current) setUnread(true)
+          setMessages((old) => {
+            const map = new Map(old.map((m) => [m.id, m]))
+            data.messages.forEach((m) => map.set(m.id, m))
+            const merged = [...map.values()].sort((a, b) => a.id - b.id)
+            return JSON.stringify(old) === JSON.stringify(merged) ? old : merged
+          })
+        }
+        lastId.current = data.messages.at(-1)?.id || lastId.current
+        setLoading(false)
+      } catch (e) {
+        if (!cancelled) {
+          if (e instanceof ChatRequestError && e.status === 403 && active !== PUBLIC_ROOM.id && activeRef.current === active) {
+            activeRef.current = PUBLIC_ROOM.id; stick.current = true; lastId.current = 0
+            setRooms((p) => p.filter((r) => r.id !== active)); setSavedRooms((p) => p.filter((r) => r.id !== active))
+            setActive(PUBLIC_ROOM.id); setMessages([]); setMore(false); setBody(""); setFiles([]); setReply(null); setEditing(null)
+            setDialog(null); setSearchOpen(false); setQuery(""); setResults(null)
+            setError("Private group access expired or was revoked. Join again with the current invite and password.")
+          } else setConnectionError(e instanceof Error ? e.message : "Chat unavailable.")
+          setLoading(false)
+        }
+      } finally { inFlight = false }
+    }
+    void poll()
+    const timer = window.setInterval(() => { if (!document.hidden) void poll() }, 3000)
+    const visible = () => { if (!document.hidden) void poll() }
+    document.addEventListener("visibilitychange", visible)
+    return () => { cancelled = true; controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible) }
+  }, [active, token, identity, ready])
+
+  useEffect(() => {
+    if (!ready || !searchOpen || !query.trim()) { void Promise.resolve().then(() => setResults(null)); return }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      chatRequest<{ messages: ChatMessage[] }>(roomPath(active) + "/messages?q=" + encodeURIComponent(query.trim()), { identity, token, signal: controller.signal })
+        .then((r) => { if (!controller.signal.aborted) setResults(r.messages) })
+        .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Search failed.") })
+    }, 350)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [active, token, identity, query, searchOpen, ready])
+
+  useLayoutEffect(() => {
+    if (stick.current && scroll.current && !searchOpen) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [messages, searchOpen])
+
+  function switchRoom(id: string) {
+    if (id === active) return
+    stick.current = true; lastId.current = 0; activeRef.current = id
+    setConnectionError(""); setActive(id); setMessages([]); setMore(false); setLoading(true); setUnread(false)
+    setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false); setError("")
+  }
+  function openDialog(d: Dialog) {
+    setFieldName(d === "name" ? name : ""); setPassword(""); setInvite(""); setCopied(false); setError(""); setDialog(d)
+  }
+  const closeDialog = useCallback(() => setDialog(null), [])
+  async function submitDialog(e: FormEvent) {
+    e.preventDefault(); setBusy(true); setError("")
+    try {
+      const auth = await ensureIdentity()
+      if (dialog === "name") {
+        await chatRequest("/identity", { method: "PUT", identity: auth, json: { name: fieldName.trim() } })
+        setName(fieldName.trim())
+      } else if (dialog === "password") {
+        const result = await chatRequest<{ room: ChatRoom }>(roomPath(active) + "/password", {
+          method: "POST", identity: auth, token, json: { password },
+        })
+        setRooms((p) => p.map((r) => r.id === result.room.id ? result.room : r))
+        setPassword(""); setDialog("info"); return
+      } else if (dialog === "create" || dialog === "join") {
+        const result = await chatRequest<{ room: ChatRoom; token: string }>(dialog === "create" ? "/groups" : "/groups/join", {
+          method: "POST", identity: auth, json: dialog === "create" ? { name: fieldName.trim(), password } : { invite: invite.trim(), password },
+        })
+        setRooms((p) => [...p.filter((r) => r.id !== result.room.id), result.room])
+        setSavedRooms((p) => [...p.filter((r) => r.id !== result.room.id), { id: result.room.id, token: result.token }])
+        switchRoom(result.room.id)
+        if (dialog === "create") { setDialog("info"); return }
+      }
+      setDialog(null)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not save chat settings.") } finally { setBusy(false) }
+  }
+  async function leave() {
+    if (!token || !window.confirm("Leave this private group? You will need its invite and password to rejoin.")) return
+    setBusy(true)
+    try {
+      await chatRequest(roomPath(active) + "/leave", { method: "POST", token })
+      setRooms((p) => p.filter((r) => r.id !== active)); setSavedRooms((p) => p.filter((r) => r.id !== active))
+      setDialog(null); switchRoom(PUBLIC_ROOM.id)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not leave the group.") } finally { setBusy(false) }
+  }
+  function addFiles(incoming: FileList | File[]) {
+    const combined = [...files, ...Array.from(incoming)]
+    if (combined.length > 5 || combined.reduce((n, f) => n + f.size, 0) > 50 * 1024 * 1024) {
+      setError("Attach up to five files totaling 50 MB."); return
+    }
+    setFiles(combined); setError("")
+  }
+  function updateMessage(m: ChatMessage) {
+    setMessages((old) => old.some((x) => x.id === m.id) ? old.map((x) => x.id === m.id ? m : x) : [...old, m].sort((a, b) => a.id - b.id))
+    setResults((old) => old?.map((x) => x.id === m.id ? m : x) ?? null)
+  }
+  async function send(e?: FormEvent) {
+    e?.preventDefault()
+    if (busy || (!body.trim() && !files.length && !editing?.attachments.length)) return
+    setBusy(true); setError("")
+    const sendingRoom = active
+    try {
+      const auth = await ensureIdentity()
+      let result: { message: ChatMessage }
+      if (editing) result = await chatRequest(roomPath(active) + `/messages/${editing.id}`, { method: "PATCH", identity: auth, token, json: { body } })
+      else {
+        const form = new FormData(); form.set("body", body)
+        files.forEach((f) => form.append("files", f))
+        if (reply) form.set("replyTo", String(reply.id))
+        result = await chatRequest(roomPath(active) + "/messages", { method: "POST", identity: auth, token, form, direct: true })
+      }
+      if (sendingRoom === activeRef.current) {
+        stick.current = true; setUnread(false); updateMessage(result.message)
+        setBody(""); setFiles([]); setReply(null); setEditing(null); setQuery(""); setResults(null); setSearchOpen(false)
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not send message.") } finally { setBusy(false); composer.current?.focus() }
+  }
+  async function react(m: ChatMessage, emoji: string) {
+    const targetRoom = active
+    try {
+      const auth = await ensureIdentity()
+      const result = await chatRequest<{ message: ChatMessage }>(roomPath(active) + `/messages/${m.id}/reaction`, { method: "POST", identity: auth, token, json: { emoji } })
+      if (activeRef.current === targetRoom) updateMessage(result.message)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not add reaction.") }
+  }
+  async function remove(m: ChatMessage) {
+    if (!window.confirm("Delete this message and its attachments?")) return
+    const targetRoom = active
+    try {
+      const result = await chatRequest<{ message: ChatMessage }>(roomPath(active) + `/messages/${m.id}`, { method: "DELETE", identity, token })
+      if (activeRef.current === targetRoom) updateMessage(result.message)
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not delete message.") }
+  }
+  async function older() {
+    if (!messages.length || busy) return
+    setBusy(true)
+    const targetRoom = active
+    const el = scroll.current, oldHeight = el?.scrollHeight || 0, oldTop = el?.scrollTop || 0
+    try {
+      const data = await chatRequest<{ messages: ChatMessage[]; more: boolean }>(roomPath(active) + `/messages?before=${messages[0].id}`, { identity, token })
+      if (activeRef.current !== targetRoom) return
+      stick.current = false; setMessages((p) => [...data.messages.filter((m) => !p.some((x) => x.id === m.id)), ...p]); setMore(data.more)
+      window.requestAnimationFrame(() => { if (el) el.scrollTop = oldTop + el.scrollHeight - oldHeight })
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not load older messages.") } finally { setBusy(false) }
+  }
+  async function copyInvite() {
+    if (!room.invite) return
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(room.invite)
+      else { const input = document.getElementById("chat-invite") as HTMLInputElement | null; input?.select(); if (!document.execCommand("copy")) throw new Error() }
+      setCopied(true)
+    } catch { setError("Select and copy the invite code manually.") }
+  }
+
+  return <div className="mx-auto max-w-6xl space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><MessageCircle className="size-6" /> Chat</h1>
+        <p className="text-sm text-muted-foreground">Talk and share files on your home server.</p></div>
+      <Button variant="outline" onClick={() => openDialog("name")}><UserRound /> {name}</Button>
+    </div>
+    {connectionError && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{connectionError}</p>}
+    {error && <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+      <span>{error}</span><Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={() => setError("")}><X /></Button></div>}
+    <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
+      <aside className="space-y-3 rounded-xl border bg-card p-3">
+        <h2 className="text-sm font-semibold">Rooms</h2>
+        <div className="flex gap-1 overflow-x-auto md:flex-col">
+          {rooms.map((r) => <button key={r.id} className={cn("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm md:shrink", active === r.id ? "bg-primary/10 font-medium text-foreground" : "text-muted-foreground hover:bg-muted")}
+            onClick={() => switchRoom(r.id)}>{r.private ? <LockKeyhole className="size-4 shrink-0" /> : <MessageCircle className="size-4 shrink-0" />}<span className="truncate">{r.name}</span></button>)}
+        </div>
+        <div className="flex flex-wrap gap-2 md:flex-col">
+          <Button variant="outline" size="sm" disabled={!ready || busy} onClick={() => openDialog("create")}><Plus /> Create private group</Button>
+          <Button variant="ghost" size="sm" disabled={!ready || busy} onClick={() => openDialog("join")}><LockKeyhole /> Join a group</Button>
+        </div>
+      </aside>
+      <section className="flex h-[min(74vh,760px)] min-h-[420px] min-w-0 flex-col overflow-hidden rounded-xl border bg-card">
+        <header className="flex flex-wrap items-center gap-2 border-b p-3">
+          {room.private ? <LockKeyhole className="size-4 text-muted-foreground" /> : <MessageCircle className="size-4 text-muted-foreground" />}
+          <div className="min-w-0 flex-1"><h2 className="truncate font-semibold">{room.name}</h2>
+            <p className="text-xs text-muted-foreground">{room.private ? "Private group" : "Anyone with server access can read and post"}</p></div>
+          <Button variant="ghost" size="icon-sm" aria-label="Search messages" onClick={() => { setSearchOpen(!searchOpen); setQuery(""); setResults(null) }}><Search /></Button>
+          {room.private && <Button variant="outline" size="sm" onClick={() => openDialog("info")}><LockKeyhole /> Group info</Button>}
+        </header>
+        {searchOpen && <div className="border-b p-2"><Input autoFocus placeholder="Search message text…" value={query} onChange={(e) => setQuery(e.target.value)} /></div>}
+        <div ref={scroll} className="flex-1 space-y-4 overflow-y-auto p-3 sm:p-5" onScroll={() => {
+          const el = scroll.current
+          if (el) { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70; if (stick.current) setUnread(false) }
+        }}>
+          {!searchOpen && more && <div className="text-center"><Button variant="outline" size="sm" disabled={busy} onClick={() => void older()}>Load older messages</Button></div>}
+          {loading && <p className="text-center text-sm text-muted-foreground">Loading messages…</p>}
+          {!loading && searchOpen && query.trim() && results?.length === 0 && <p className="text-center text-sm text-muted-foreground">No matching messages.</p>}
+          {!loading && !(searchOpen && query.trim()) && !messages.length && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+            <MessageCircle className="size-8" /><p className="text-sm">No messages yet. Start the conversation.</p></div>}
+          {(searchOpen && query.trim() ? results || [] : messages).map((m) => <MessageCard key={m.id} message={m} room={active} token={token}
+            onReply={(item) => { setReply(item); setEditing(null); composer.current?.focus() }}
+            onEdit={(item) => { setEditing(item); setReply(null); setBody(item.body); setFiles([]); composer.current?.focus() }}
+            onDelete={(item) => void remove(item)} onReact={(item, emoji) => void react(item, emoji)} />)}
+        </div>
+        {unread && <button className="bg-primary/10 py-1 text-xs text-primary" onClick={() => {
+          stick.current = true; setUnread(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+        }}>New messages · Jump to latest</button>}
+        <form className={cn("space-y-2 border-t p-3", drop && "bg-primary/10")} onSubmit={(e) => void send(e)}
+          onDragOver={(e) => { e.preventDefault(); setDrop(true) }} onDragLeave={() => setDrop(false)}
+          onDrop={(e) => { e.preventDefault(); setDrop(false); if (!editing) addFiles(e.dataTransfer.files) }}>
+          {(reply || editing) && <div className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2 py-1 text-xs">
+            <span className="truncate">{editing ? "Editing message" : `Replying to ${reply?.author}`}</span>
+            <Button type="button" variant="ghost" size="icon-xs" aria-label="Cancel reply or edit" onClick={() => { if (editing) setBody(""); setEditing(null); setReply(null) }}><X /></Button></div>}
+          {!!files.length && <div className="flex flex-wrap gap-1">{files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-full border px-2 py-1 text-xs">
+            <Paperclip className="size-3" />{f.name} · {chatSize(f.size)}
+            <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((p) => p.filter((_, n) => n !== i))}><X className="size-3" /></button></span>)}</div>}
+          <textarea ref={composer} value={body} onChange={(e) => setBody(e.target.value)} maxLength={8000} rows={2}
+            placeholder={editing ? "Edit your message…" : "Write a message…"} className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40"
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }} />
+          <div className="flex items-center gap-2">
+            <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = "" }} />
+            <Button type="button" variant="outline" size="sm" disabled={!!editing || busy} onClick={() => fileInput.current?.click()}><Upload /> Attach</Button>
+            <span className="hidden text-xs text-muted-foreground sm:inline">Shift + Enter for a new line</span>
+            <Button type="submit" className="ml-auto" disabled={!ready || busy || (!body.trim() && !files.length && !editing?.attachments.length)}><Send /> {editing ? "Save" : "Send"}</Button>
+          </div>
+        </form>
+      </section>
+    </div>
+    {dialog && <Modal title={dialog === "create" ? "Create private group" : dialog === "join" ? "Join private group" : dialog === "name" ? "Display name" : dialog === "password" ? "Change group password" : "Private group info"} close={closeDialog}>
+      {dialog === "info" ? <div className="space-y-3">
+        <p className="font-medium">{room.name}</p><p className="text-sm text-muted-foreground">Share this invite code and the group password with the people you want to join.</p>
+        <Input id="chat-invite" readOnly value={room.invite || ""} onFocus={(e) => e.target.select()} />
+        <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copyInvite()}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy invite"}</Button>
+          {room.owner && <Button variant="outline" onClick={() => openDialog("password")}><LockKeyhole /> Change password</Button>}
+          <Button variant="destructive" disabled={busy} onClick={() => void leave()}><LogOut /> Leave group</Button></div>
+      </div> : <form onSubmit={(e) => void submitDialog(e)} className="space-y-3">
+        {(dialog === "create" || dialog === "name") && <label className="block space-y-1 text-sm"><span>{dialog === "name" ? "Your name" : "Group name"}</span>
+          <Input autoFocus required maxLength={dialog === "name" ? 32 : 64} value={fieldName} onChange={(e) => setFieldName(e.target.value)} /></label>}
+        {dialog === "join" && <label className="block space-y-1 text-sm"><span>Invite code</span>
+          <Input autoFocus required maxLength={128} value={invite} onChange={(e) => setInvite(e.target.value)} /></label>}
+        {dialog !== "name" && <label className="block space-y-1 text-sm"><span>Group password</span>
+          <Input required type="password" autoComplete={dialog === "create" ? "new-password" : "current-password"} minLength={8} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
+        {dialog === "password" && <p className="text-sm text-muted-foreground">Changing the password creates a new invite and revokes other sessions. Share the new invite and password with members you want to keep.</p>}
+        {dialog === "create" && <p className="text-xs text-muted-foreground">Private groups are hidden from the public room list. Use at least 8 characters for the password.</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <Button type="submit" disabled={busy}>{dialog === "create" ? "Create group" : dialog === "join" ? "Join group" : dialog === "password" ? "Change password" : "Save name"}</Button>
+      </form>}
+      {dialog === "info" && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    </Modal>}
+  </div>
+}

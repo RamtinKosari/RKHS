@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench } from "lucide-react"
+import { HardDrive, Music, LayoutDashboard, Film, BookOpen, Wrench, MessageCircle } from "lucide-react"
 
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
@@ -11,8 +11,9 @@ import MusicPlayerContent from "./MusicPlayerContent"
 import CinemaContent from "./CinemaContent"
 import BookshelfContent from "./BookshelfContent"
 import UtilitiesContent from "./UtilitiesContent"
+import ChatContent from "./ChatContent"
 
-type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "dashboard"
+type AppTab = "storage" | "music" | "cinema" | "bookshelf" | "utilities" | "chat" | "dashboard"
 
 export default function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>("storage")
@@ -54,6 +55,10 @@ export default function AppShell() {
                 <Wrench className="w-4 h-4" />
                 <span className="hidden sm:inline">Utilities</span>
               </TabsTrigger>
+              <TabsTrigger value="chat" className="gap-2 px-3 text-xs" aria-label="Chat">
+                <MessageCircle className="w-4 h-4" />
+                <span className="hidden sm:inline">Chat</span>
+              </TabsTrigger>
               <TabsTrigger value="dashboard" className="gap-2 px-3 text-xs" disabled>
                 <LayoutDashboard className="w-4 h-4" />
                 <span className="hidden sm:inline">Dashboard</span>
@@ -65,6 +70,7 @@ export default function AppShell() {
             <TabsContent value="cinema" className="mt-0 hidden" />
             <TabsContent value="bookshelf" className="mt-0 hidden" />
             <TabsContent value="utilities" className="mt-0 hidden" />
+            <TabsContent value="chat" className="mt-0 hidden" />
             <TabsContent value="dashboard" className="mt-0 hidden" />
           </Tabs>
         </div>
@@ -123,6 +129,11 @@ export default function AppShell() {
         {activeTab === "utilities" && (
           <ErrorBoundary fallback={<p className="text-sm text-zinc-500">Utilities could not load. Please reload the page.</p>}>
             <UtilitiesContent />
+          </ErrorBoundary>
+        )}
+        {activeTab === "chat" && (
+          <ErrorBoundary fallback={<p className="text-sm text-zinc-500">Chat could not load. Please reload the page.</p>}>
+            <ChatContent />
           </ErrorBoundary>
         )}
         {activeTab === "dashboard" && (
